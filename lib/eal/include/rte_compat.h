@@ -13,17 +13,26 @@
 
 #else /* !RTE_TOOLCHAIN_MSVC */
 
+/* Mach-O names a section by segment and section, each at most 16 characters. */
+#ifdef __APPLE__
+#define __RTE_SECTION_EXPERIMENTAL "__TEXT,__text_exp,regular,pure_instructions"
+#define __RTE_SECTION_INTERNAL "__TEXT,__text_int,regular,pure_instructions"
+#else
+#define __RTE_SECTION_EXPERIMENTAL ".text.experimental"
+#define __RTE_SECTION_INTERNAL ".text.internal"
+#endif
+
 #ifndef ALLOW_EXPERIMENTAL_API
 
 #define __rte_experimental \
 __attribute__((deprecated("Symbol is not yet part of stable ABI"), \
-section(".text.experimental")))
+section(__RTE_SECTION_EXPERIMENTAL)))
 
 #endif /* !ALLOW_EXPERIMENTAL_API */
 
 #ifndef __rte_experimental
 #define __rte_experimental \
-__attribute__((section(".text.experimental")))
+__attribute__((section(__RTE_SECTION_EXPERIMENTAL)))
 #endif
 
 #ifndef ALLOW_INTERNAL_API
@@ -39,14 +48,14 @@ __attribute__((section(".text.experimental")))
 _Pragma("GCC diagnostic push") \
 _Pragma("GCC diagnostic ignored \"-Wgcc-compat\"") \
 __attribute__((diagnose_if(1, "Symbol is not public ABI", "error"), \
-section(".text.internal"))) \
+section(__RTE_SECTION_INTERNAL))) \
 _Pragma("GCC diagnostic pop")
 
 #elif __has_attribute(error) /* For GCC */
 
 #define __rte_internal \
 __attribute__((error("Symbol is not public ABI"), \
-section(".text.internal")))
+section(__RTE_SECTION_INTERNAL)))
 
 #endif
 
@@ -54,7 +63,7 @@ section(".text.internal")))
 
 #ifndef __rte_internal
 #define __rte_internal \
-__attribute__((section(".text.internal")))
+__attribute__((section(__RTE_SECTION_INTERNAL)))
 #endif
 
 #endif /* !RTE_TOOLCHAIN_MSVC */

@@ -24,6 +24,13 @@
 #include "telemetry_data.h"
 #include "telemetry_internal.h"
 
+/* macOS has stream sockets only in the local domain; a request or a reply is one write */
+#ifdef __APPLE__
+#define TELEMETRY_SOCK_TYPE SOCK_STREAM
+#else
+#define TELEMETRY_SOCK_TYPE SOCK_SEQPACKET
+#endif
+
 #define MAX_CMD_LEN 56
 #define MAX_OUTPUT_LEN (1024 * 16)
 #define MAX_CONNECTIONS 10
@@ -497,7 +504,7 @@ unlink_sockets(void)
 static int
 create_socket(char *path)
 {
-	int sock = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+	int sock = socket(AF_UNIX, TELEMETRY_SOCK_TYPE, 0);
 	if (sock < 0) {
 		TMTY_LOG_LINE(ERR, "Error with socket creation, %s", strerror(errno));
 		return -1;
@@ -590,7 +597,9 @@ telemetry_legacy_init(void)
 		v1_socket.path[0] = '\0';
 		return -1;
 	}
+#ifndef __APPLE__ /* macOS cannot place a thread on a CPU */
 	pthread_setaffinity_np(t_old, sizeof(*thread_cpuset), thread_cpuset);
+#endif
 	set_thread_name(t_old, "dpdk-telemet-v1");
 	TMTY_LOG_LINE(DEBUG, "Legacy telemetry socket initialized ok");
 	pthread_detach(t_old);
@@ -644,7 +653,9 @@ telemetry_v2_init(void)
 		v2_socket.path[0] = '\0';
 		return -1;
 	}
+#ifndef __APPLE__ /* macOS cannot place a thread on a CPU */
 	pthread_setaffinity_np(t_new, sizeof(*thread_cpuset), thread_cpuset);
+#endif
 	set_thread_name(t_new, "dpdk-telemet-v2");
 	pthread_detach(t_new);
 	atexit(unlink_sockets);

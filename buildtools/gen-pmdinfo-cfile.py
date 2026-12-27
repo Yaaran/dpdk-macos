@@ -7,6 +7,10 @@ import subprocess
 import sys
 
 _, archiver, tmp_dir, archive, output, *pmdinfogen = sys.argv
+if pmdinfogen and pmdinfogen[-1] == "none":
+    with open(output, "w") as empty:
+        empty.write("/* no PMD information for this object format */\n")
+    sys.exit(0)
 paths = []
 if archiver == "lib":
     archiver_options = ["/LIST", "/NOLOGO"]

@@ -31,7 +31,7 @@ test_parse_sysfs_value(void)
 	unsigned valid_number;
 	unsigned long retval = 0;
 
-#ifdef RTE_EXEC_ENV_FREEBSD
+#if defined(RTE_EXEC_ENV_FREEBSD) || defined(RTE_EXEC_ENV_DARWIN)
 	/* BSD doesn't have /proc/pid/fd */
 	return 0;
 #endif

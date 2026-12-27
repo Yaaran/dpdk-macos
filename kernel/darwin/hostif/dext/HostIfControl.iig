@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#ifndef HOSTIFCONTROL_IIG
+#define HOSTIFCONTROL_IIG
+
+#include <Availability.h>
+#include <DriverKit/IOService.iig>
+#include <DriverKit/IOUserClient.iig>
+
+class HostIf;
+
+/*
+ * The door a process comes in by. The interface itself is of a kernel class
+ * that opens to no process, so it has this plain service as a child.
+ */
+class HostIfControl : public IOService
+{
+public:
+	virtual bool init() override;
+	virtual void free() override;
+	virtual kern_return_t Start(IOService *provider) override;
+	virtual kern_return_t Stop(IOService *provider) override;
+	virtual kern_return_t NewUserClient(uint32_t type, IOUserClient **userClient) override;
+
+	kern_return_t Attach(const uint8_t *mac, uint32_t caps, HostIf **interface) LOCALONLY;
+	void Leave() LOCALONLY;
+};
+
+#endif

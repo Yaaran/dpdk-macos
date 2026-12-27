@@ -2,7 +2,7 @@
 # Copyright(c) 2017-2019 Intel Corporation
 
 # check the OS is supported, rather than going any further
-supported_exec_envs = ['freebsd', 'linux', 'windows']
+supported_exec_envs = ['darwin', 'freebsd', 'linux', 'windows']
 exec_env = host_machine.system()
 if not supported_exec_envs.contains(exec_env)
     error('unsupported system type "@0@"'.format(exec_env))
@@ -14,7 +14,7 @@ foreach env:supported_exec_envs
     set_variable('is_' + env, exec_env == env)
 endforeach
 
-exec_envs = {'freebsd': 0, 'linux': 1, 'windows': 2}
+exec_envs = {'freebsd': 0, 'linux': 1, 'windows': 2, 'darwin': 3}
 foreach env, id:exec_envs
     dpdk_conf.set('RTE_ENV_' + env.to_upper(), id)
     dpdk_conf.set10('RTE_EXEC_ENV_IS_' + env.to_upper(), (exec_env == env))
@@ -201,7 +201,7 @@ toolchain = cc.get_id()
 dpdk_conf.set('RTE_ARCH_64', cc.sizeof('void *') == 8)
 dpdk_conf.set('RTE_ARCH_32', cc.sizeof('void *') == 4)
 
-if not is_windows
+if not is_windows and not is_darwin
     add_project_link_arguments('-Wl,--no-as-needed', language: 'c')
     if cc.has_link_argument('-Wl,--undefined-version')
         add_project_link_arguments('-Wl,--undefined-version', language: 'c')
@@ -486,6 +486,11 @@ dpdk_arch_headers += files('rte_config.h')
 
 # specify -D_GNU_SOURCE unconditionally
 add_project_arguments('-D_GNU_SOURCE', language: 'c')
+
+# every BSD interface on macOS, whatever feature macros a file sets
+if is_darwin
+    add_project_arguments('-D_DARWIN_C_SOURCE', language: 'c')
+endif
 
 # specify -D__BSD_VISIBLE for FreeBSD
 if is_freebsd

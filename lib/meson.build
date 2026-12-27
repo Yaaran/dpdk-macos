@@ -279,6 +279,8 @@ foreach l:libraries
         link_mode = 'mslinker'
     elif is_windows
         link_mode = 'mingw'
+    elif is_darwin
+        link_mode = 'darwin'
     else
         link_mode = 'gnu'
     endif
@@ -294,6 +296,8 @@ foreach l:libraries
         lk_args = ['/def:' + version_map.full_path()]
     elif is_ms_linker
         lk_args = ['-Wl,/def:' + version_map.full_path()]
+    elif is_darwin
+        lk_args = ['-Wl,-exported_symbols_list,' + version_map.full_path()]
     else
         lk_args = ['-Wl,--version-script=' + version_map.full_path()]
     endif

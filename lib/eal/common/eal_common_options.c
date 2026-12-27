@@ -19,6 +19,9 @@
 #ifndef RTE_EXEC_ENV_WINDOWS
 #include <dirent.h>
 #endif
+#ifdef RTE_EXEC_ENV_DARWIN
+#include <mach-o/dyld.h>
+#endif
 
 #include <rte_string_fns.h>
 #include <rte_common.h>
@@ -552,6 +555,7 @@ eal_reset_internal_config(struct internal_config *internal_cfg)
 #endif
 	internal_cfg->vmware_tsc_map = 0;
 	internal_cfg->create_uio_dev = 0;
+	internal_cfg->dma_socket = 0;
 	internal_cfg->iova_mode = RTE_IOVA_DC;
 	internal_cfg->user_mbuf_pool_ops_name = NULL;
 	CPU_ZERO(&internal_cfg->ctrl_cpuset);
@@ -615,7 +619,9 @@ eal_plugindir_init(const char *path)
 		char *sopath = NULL;
 		struct stat sb;
 
-		if (!ends_with(dent->d_name, ".so") && !ends_with(dent->d_name, ".so."ABI_VERSION))
+		if (!ends_with(dent->d_name, ".so") &&
+				!ends_with(dent->d_name, ".so." ABI_VERSION) &&
+				!(RTE_EXEC_ENV_IS_DARWIN && ends_with(dent->d_name, ".dylib")))
 			continue;
 
 		if (asprintf(&sopath, "%s/%s", path, dent->d_name) < 0) {
@@ -713,9 +719,13 @@ out:
 	return retval;
 }
 
-static int
+static bool
 is_shared_build(void)
 {
+#ifdef RTE_EXEC_ENV_DARWIN
+	/* dyld looks up librte_eal.<major>.dylib by its unversioned name. */
+	return NSVersionOfRunTimeLibrary("rte_eal") != -1;
+#else
 #define EAL_SO "librte_eal.so"
 	char soname[32];
 	size_t len, minlen = strlen(EAL_SO);
@@ -733,9 +743,8 @@ is_shared_build(void)
 		EAL_LOG(DEBUG, "Checking presence of .so '%s'", soname);
 		handle = dlopen(soname, RTLD_LAZY | RTLD_NOLOAD);
 		if (handle != NULL) {
-			EAL_LOG(INFO, "Detected shared linkage of DPDK");
 			dlclose(handle);
-			return 1;
+			return true;
 		}
 
 		/* remove any version numbers off the end to retry */
@@ -746,26 +755,26 @@ is_shared_build(void)
 			}
 	}
 
-	EAL_LOG(INFO, "Detected static linkage of DPDK");
-	return 0;
+	return false;
+#endif
 }
 
 int
 eal_plugins_init(void)
 {
 	struct shared_driver *solib = NULL;
+	bool shared = is_shared_build();
 	struct stat sb;
 
-	/* If we are not statically linked, add default driver loading
-	 * path if it exists as a directory.
-	 * (Using dlopen with NOLOAD flag on EAL, will return NULL if the EAL
-	 * shared library is not already loaded i.e. it's statically linked.)
-	 */
-	if (is_shared_build() &&
+	EAL_LOG(INFO, "Detected %s linkage of DPDK", shared ? "shared" : "static");
+
+	/* Use the default driver directory only with a shared EAL. */
+	if (shared &&
 			*default_solib_dir != '\0' &&
 			stat(default_solib_dir, &sb) == 0 &&
-			S_ISDIR(sb.st_mode))
-		eal_plugin_add(default_solib_dir, false);
+			S_ISDIR(sb.st_mode) &&
+			eal_plugin_add(default_solib_dir, false) < 0)
+		return -1;
 
 	TAILQ_FOREACH(solib, &solib_list, next) {
 
@@ -2354,6 +2363,8 @@ eal_parse_args(void)
 		int_cfg->match_allocations = 1;
 	if (args.create_uio_dev)
 		int_cfg->create_uio_dev = 1;
+	if (args.dma_socket)
+		int_cfg->dma_socket = 1;
 
 	/* other misc settings */
 	if (args.iova_mode != NULL) {

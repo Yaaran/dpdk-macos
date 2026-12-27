@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleExecutable</key><string>org.pcipass.app.driver</string>
+	<key>CFBundleIdentifier</key><string>org.pcipass.app.driver</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>PCIPass</string>
+	<key>CFBundlePackageType</key><string>DEXT</string>
+	<key>CFBundleShortVersionString</key><string>0.9</string>
+	<key>CFBundleVersion</key><string>9</string>
+	<key>CFBundleSupportedPlatforms</key><array><string>DriverKit</string></array>
+	<key>DTPlatformName</key><string>driverkit</string>
+	<key>DTSDKName</key><string>driverkit27.3</string>
+	<key>OSMinimumDriverKitVersion</key><string>24.0</string>
+	<key>OSBundleUsageDescription</key><string>Gives a PCI device to a user-space driver</string>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>PCIPass</key>
+		<dict>
+			<key>CFBundleIdentifier</key><string>org.pcipass.app.driver</string>
+			<key>CFBundleIdentifierKernel</key><string>com.apple.kpi.iokit</string>
+			<key>IOClass</key><string>IOUserService</string>
+			<key>IOProviderClass</key><string>IOPCIDevice</string>
+			<key>IOPCIMatch</key><string>@PCI_MATCH@</string>
+			<key>IOPCITunnelCompatible</key><true/>
+			<key>IOProbeScore</key><integer>100000</integer>
+			<key>IOUserClass</key><string>PCIPass</string>
+			<key>IOUserServerName</key><string>org.pcipass.app.driver</string>
+			<key>UserClientProperties</key>
+			<dict>
+				<key>IOClass</key><string>IOUserUserClient</string>
+				<key>IOUserClass</key><string>PCIPassUserClient</string>
+			</dict>
+		</dict>
+	</dict>
+</dict>
+</plist>

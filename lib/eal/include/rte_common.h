@@ -385,7 +385,26 @@ typedef uint16_t unaligned_uint16_t __rte_aligned(1);
  *   Lowest number is the first to run.
  */
 #ifndef RTE_INIT_PRIO /* Allow overriding from EAL */
-#ifndef RTE_TOOLCHAIN_MSVC
+#if defined(__APPLE__)
+/*
+ * Mach-O keeps the order of constructors only within one source file, so the
+ * priority would be lost between files. Each function is instead recorded in
+ * a section with its priority, and the log library, which every other part
+ * is linked with, runs them in order before main(): see log_darwin_init.c.
+ */
+struct rte_darwin_init {
+	void (*func)(void);
+	unsigned long priority;
+};
+#define RTE_DARWIN_INIT_SEGMENT "__DATA"
+#define RTE_DARWIN_INIT_SECTION "__rte_init"
+#define RTE_INIT_PRIO(func, prio) \
+static void func(void); \
+static struct rte_darwin_init __rte_darwin_init_ ## func \
+	__attribute__((used, section(RTE_DARWIN_INIT_SEGMENT "," RTE_DARWIN_INIT_SECTION))) = \
+	{ func, RTE_PRIO(prio) }; \
+static void func(void)
+#elif !defined(RTE_TOOLCHAIN_MSVC)
 #define RTE_INIT_PRIO(func, prio) \
 static void __attribute__((constructor(RTE_PRIO(prio)), used)) func(void)
 #else

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleExecutable</key><string>org.dpdkhost.app.hostif</string>
+	<key>CFBundleIdentifier</key><string>org.dpdkhost.app.hostif</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>HostIf</string>
+	<key>CFBundlePackageType</key><string>DEXT</string>
+	<key>CFBundleShortVersionString</key><string>0.7</string>
+	<key>CFBundleVersion</key><string>7</string>
+	<key>CFBundleSupportedPlatforms</key><array><string>DriverKit</string></array>
+	<key>DTPlatformName</key><string>driverkit</string>
+	<key>DTSDKName</key><string>driverkit27.3</string>
+	<key>OSMinimumDriverKitVersion</key><string>24.0</string>
+	<key>OSBundleUsageDescription</key><string>An Ethernet interface whose other end is a user-space network program</string>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>com.apple.iokit.IOSkywalkFamily</key><string>1.0</string>
+	</dict>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>HostIfControl</key>
+		<dict>
+			<key>CFBundleIdentifier</key><string>org.dpdkhost.app.hostif</string>
+			<key>CFBundleIdentifierKernel</key><string>com.apple.kpi.iokit</string>
+			<key>IOClass</key><string>IOUserService</string>
+			<key>IOProviderClass</key><string>IOUserResources</string>
+			<key>IOResourceMatch</key><string>IOKit</string>
+			<key>IOUserClass</key><string>HostIfControl</string>
+			<key>IOUserServerName</key><string>org.dpdkhost.app.hostif</string>
+			<key>UserClientProperties</key>
+			<dict>
+				<key>IOClass</key><string>IOUserUserClient</string>
+				<key>IOUserClass</key><string>HostIfUserClient</string>
+			</dict>
+			<key>InterfaceProperties</key>
+			<dict>
+				<key>IOClass</key><string>IOUserNetworkEthernet</string>
+				<key>IOUserClass</key><string>HostIf</string>
+				<key>CFBundleIdentifierKernel</key><string>com.apple.iokit.IOSkywalkFamily</string>
+			</dict>
+		</dict>
+	</dict>
+</dict>
+</plist>

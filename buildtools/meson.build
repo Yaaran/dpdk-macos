@@ -6,7 +6,7 @@ check_symbols = find_program('check-symbols.sh')
 ldflags_ibverbs_static = find_program('options-ibverbs-static.sh')
 
 python3_required_modules = []
-if host_machine.system() != 'windows'
+if host_machine.system() != 'windows' and host_machine.system() != 'darwin'
     python3_required_modules = ['elftools']
 endif
 python3 = import('python').find_installation('python3', required: false)
@@ -55,6 +55,10 @@ if host_machine.system() == 'windows'
 elif host_machine.system() == 'freebsd'
     pmdinfo += 'llvm-ar'
     pmdinfogen += 'elf'
+elif host_machine.system() == 'darwin'
+    # Mach-O objects: no PMD information is generated
+    pmdinfo += 'ar'
+    pmdinfogen += 'none'
 else
     pmdinfo += 'ar'
     pmdinfogen += 'elf'

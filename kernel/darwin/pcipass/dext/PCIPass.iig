@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#ifndef PCIPASS_IIG
+#define PCIPASS_IIG
+
+#include <Availability.h>
+#include <DriverKit/IOService.iig>
+#include <DriverKit/IOUserClient.iig>
+#include <DriverKit/IOMemoryDescriptor.iig>
+#include <DriverKit/IOInterruptDispatchSource.iig>
+#include <DriverKit/IOTimerDispatchSource.iig>
+
+/*
+ * Holds one PCI device and gives it to one process, with others looking on.
+ * Knows nothing of what the device is.
+ */
+class PCIPass : public IOService
+{
+public:
+	virtual bool init() override;
+	virtual void free() override;
+	virtual kern_return_t Start(IOService *provider) override;
+	virtual kern_return_t Stop(IOService *provider) override;
+	virtual kern_return_t NewUserClient(uint32_t type, IOUserClient **userClient) override;
+	virtual kern_return_t SetPowerState(uint32_t powerFlags) override;
+
+	virtual void InterruptOccurred(OSAction *action, uint64_t count, uint64_t time)
+		TYPE(IOInterruptDispatchSource::InterruptOccurred);
+
+	virtual void PowerTimer(OSAction *action, uint64_t time)
+		TYPE(IOTimerDispatchSource::TimerOccurred);
+
+	/* One process at a time has the device; secondary ones read its registers. */
+	kern_return_t ClientOpen(IOUserClient *client, uint32_t role) LOCALONLY;
+	void ClientClose(IOUserClient *client, uint32_t role) LOCALONLY;
+	void InterruptsOff() LOCALONLY;
+	/* End every connection. What a process has mapped stays until it closes. */
+	void Revoke() LOCALONLY;
+	void PowerWait() LOCALONLY;
+	kern_return_t Call(IOUserClientMethodArguments *args, uint32_t role) LOCALONLY;
+	kern_return_t CopyMemory(uint64_t type, IOMemoryDescriptor **memory, uint32_t role) LOCALONLY;
+};
+
+#endif

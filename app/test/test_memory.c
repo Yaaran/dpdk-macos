@@ -7,6 +7,7 @@
 
 #include <rte_eal.h>
 #include <rte_errno.h>
+#include <rte_fbarray.h>
 #include <rte_memory.h>
 #include <rte_malloc.h>
 #include <rte_common.h>
@@ -138,6 +139,29 @@ check_malloc_virt2iova(void)
 	return 0;
 }
 
+#ifdef RTE_EXEC_ENV_DARWIN
+static int
+check_unused_memseg(const struct rte_memseg_list *msl, void *arg __rte_unused)
+{
+	/* The fbarray lookup takes a read lock while the list walk prevents hotplug. */
+	struct rte_fbarray *arr = RTE_PTR_UNQUAL(&msl->memseg_arr);
+	const void *addr;
+	int idx;
+
+	if (msl->external || arr->count == arr->len)
+		return 0;
+
+	idx = rte_fbarray_find_next_free(arr, 0);
+	TEST_ASSERT(idx >= 0, "Cannot find unused memory segment");
+	addr = RTE_PTR_ADD(msl->base_va, (size_t)idx * msl->page_sz);
+	TEST_ASSERT_EQUAL(rte_mem_virt2iova(addr), RTE_BAD_IOVA,
+			"IOVA returned for unused memory segment at %p", addr);
+	TEST_ASSERT_EQUAL(rte_mem_virt2phy(RTE_PTR_ADD(addr, msl->page_sz - 1)),
+			RTE_BAD_PHYS_ADDR, "Physical address returned for unused memory segment");
+	return 0;
+}
+#endif
+
 static int
 test_memory(void)
 {
@@ -173,6 +197,11 @@ test_memory(void)
 	ret = check_malloc_virt2iova();
 	if (ret < 0)
 		return ret;
+
+#ifdef RTE_EXEC_ENV_DARWIN
+	if (rte_eal_iova_mode() == RTE_IOVA_PA)
+		return rte_memseg_list_walk(check_unused_memseg, NULL);
+#endif
 
 	return 0;
 }

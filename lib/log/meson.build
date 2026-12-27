@@ -12,6 +12,10 @@ if not is_windows
     sources += files('log_syslog.c')
 endif
 
+if exec_env == 'darwin'
+    sources += files('log_darwin_init.c')
+endif
+
 if is_linux
     sources += files('log_journal.c')
 endif

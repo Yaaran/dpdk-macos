@@ -27,6 +27,114 @@ New Features
   Added the experimental ``rte_cpu_socket_id()`` function
   to map an OS logical CPU ID to the NUMA socket containing that CPU.
 
+* **Fixed shared driver discovery on macOS.**
+
+  EAL now loads ``.dylib`` drivers from directories specified with ``-d``.
+  Applications linked with the shared EAL also search the installed PMD directory.
+
+* **Fixed PCIPass DMA mapping lifetime on macOS.**
+
+  ``rte_pci_darwin_dma_unmap()`` now releases only application mappings.
+  If the driver extension refuses a release, the function returns ``-EIO``
+  and retains the mapping for a retry.
+
+* **Fixed address translation for unused memory segments on macOS.**
+
+  In IOVA as PA mode, ``rte_mem_virt2iova()`` and ``rte_mem_virt2phy()``
+  now reject addresses in unused slots of a reserved memory segment list,
+  including slots released after an allocation failure.
+
+* **Fixed shared memory isolation on macOS.**
+
+  EAL now identifies the runtime directory by its device and inode.
+  Independent primary processes can use the same relative runtime path
+  in different working directories. Rebuild primaries and secondaries
+  together because the shared memory object names have changed.
+
+* **Fixed DriverKit application builds on macOS.**
+
+  The DPDK Host build now includes the supervisor and worker when the
+  DPDK build path contains spaces. The HostIf and PCIPass build scripts
+  verify the signed bundles and accept ``DRIVERKIT_BUILD`` to keep them
+  outside folders where file providers add Finder metadata.
+
+* **Fixed HostIf secondary queue selection on macOS.**
+
+  ``dpdk-hostif-app`` now rejects queue zero and unconfigured queues before
+  sending or receiving. It stops on a failed transmission and checks the
+  complete ARP reply, including when the headers span multiple segments.
+  It also reports a lost primary while waiting for the last reply.
+
+* **Fixed the macOS HostIf driver build with C11 atomics.**
+
+  ``net_hostif`` now builds with ``enable_stdatomic=true`` and retains
+  the shared ring layout used by the HostIf driver extension.
+
+* **Fixed shared ring synchronization in the HostIf extension.**
+
+  The DriverKit producer now waits for the client's release of a slot
+  before reusing its packet storage. Updates to shared counters and
+  interface settings use atomic operations without changing the layout.
+
+* **Fixed the standalone HostIf test client.**
+
+  The client validates the extension's ring layout, reports wakeup errors
+  and counts only accepted replies. ARP and ICMP replies use zero padding,
+  and ICMP checksums exclude Ethernet padding.
+
+* **Fixed queue assignment in the macOS HostIf primary.**
+
+  ``dpdk-hostif`` now requires distinct unicast addresses for applications
+  and the host, checks the descriptor count before sizing the packet pool,
+  and routes frames correctly when a destination address spans segments.
+
+* **Fixed shutdown of the macOS HostIf primary.**
+
+  ``dpdk-hostif`` monitors removal of the selected device before starting
+  the port. It discards pending host frames after a removal notification,
+  checks for supervisor loss during startup and stops on failed link
+  reconfiguration or queue steering restoration.
+
+* **Fixed link handling in the macOS HostIf driver.**
+
+  ``net_hostif`` now rejects ambiguous addresses and circular ``follow``
+  relationships, reports a missing peer as down, and stops successfully
+  when the link is already down. It also releases undersized ring mappings
+  and retries failed wakeups even when the ring is full.
+
+* **Fixed receive buffer validation in the macOS HostIf driver.**
+
+  ``net_hostif`` checks that the receive pool can hold a full frame,
+  including an outer VLAN tag, at queue setup, port start and MTU changes.
+  The advertised maximum packet length includes the Ethernet FCS.
+
+* **Fixed packet and drop counters in the macOS HostIf driver.**
+
+  Queue statistics now use the same packet and byte counts as the port.
+  Transmit bytes include padding. Resetting statistics clears ``imissed``
+  locally while preserving the extension's cumulative drop count.
+
+* **Fixed macOS HostIf worker settings reloads.**
+
+  ``dpdk-hostd`` now restarts the affected worker when its lcore or shared
+  queue assignments change. Status reflects the arguments of each running
+  worker. Invalid settings and failed device scans preserve existing workers.
+
+* **Fixed application queue numbering in DPDK Host on macOS.**
+
+  Adding an existing application MAC now preserves its queue number.
+  The settings tool shows the running worker's queues, rejects invalid
+  addresses and reports a failed supervisor notification.
+
+* **Fixed system sleep with PCIPass cards on macOS.**
+
+  A process polling a PCIPass card when macOS went to sleep stopped the system.
+  The PCI bus driver now replaces the card's registers with plain memory
+  before the system sleeps, and at unplug, and reports ``RTE_DEV_EVENT_REMOVE``.
+  ``dpdk-hostd`` stops its workers for the sleep and starts them after the wake.
+  The PCIPass extension, now 0.9, ends every connection before the card loses
+  its power and refuses calls until the wake.
+
 * **Added pile stack and mempool driver.**
 
   Introduced pile, a lock-free, stack-like implementation,

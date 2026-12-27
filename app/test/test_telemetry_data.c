@@ -27,6 +27,13 @@ telemetry_data_autotest(void)
 #include "test.h"
 #include "telemetry_data.h"
 
+/* macOS has stream sockets only in the local domain; a request or a reply is one write */
+#ifdef __APPLE__
+#define TELEMETRY_SOCK_TYPE SOCK_STREAM
+#else
+#define TELEMETRY_SOCK_TYPE SOCK_SEQPACKET
+#endif
+
 #define TELEMETRY_VERSION "v2"
 #define REQUEST_CMD "/test"
 #define BUF_SIZE 1024
@@ -555,7 +562,7 @@ connect_to_socket(void)
 	int sock, bytes;
 	struct sockaddr_un telem_addr;
 
-	sock = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+	sock = socket(AF_UNIX, TELEMETRY_SOCK_TYPE, 0);
 	if (sock < 0) {
 		printf("\n%s: Error creating socket: %s\n", __func__,
 				strerror(errno));

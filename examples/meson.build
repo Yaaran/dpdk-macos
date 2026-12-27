@@ -81,7 +81,9 @@ endif
 default_cflags = machine_args
 
 default_ldflags = dpdk_extra_ldflags
-if get_option('default_library') == 'static' and not is_windows
+if get_option('default_library') == 'static' and is_darwin
+    default_ldflags += ['-Wl,-export_dynamic']
+elif get_option('default_library') == 'static' and not is_windows
     default_ldflags += ['-Wl,--export-dynamic']
 endif
 

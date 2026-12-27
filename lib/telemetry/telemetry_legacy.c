@@ -17,6 +17,13 @@
 
 #include "telemetry_internal.h"
 
+/* macOS has stream sockets only in the local domain; a request or a reply is one write */
+#ifdef __APPLE__
+#define TELEMETRY_SOCK_TYPE SOCK_STREAM
+#else
+#define TELEMETRY_SOCK_TYPE SOCK_SEQPACKET
+#endif
+
 #define MAX_LEN 128
 #define BUF_SIZE 1024
 #define CLIENTS_UNREG_ACTION "\"action\":2"
@@ -106,7 +113,7 @@ register_client(const char *cmd __rte_unused, const char *params,
 		return -1;
 	}
 
-	fd = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+	fd = socket(AF_UNIX, TELEMETRY_SOCK_TYPE, 0);
 	if (fd < 0) {
 		perror("Failed to open socket");
 		return -1;

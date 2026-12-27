@@ -34,11 +34,11 @@ Use libdpdk.pc instead of this file to query DPDK compile/link arguments''',
         version: meson.project_version(),
         subdirs: [get_option('include_subdir_arch'), '.'],
         extra_cflags: pkg_extra_cflags,
-        libraries: ['-Wl,--as-needed'] + dpdk_libraries,
+        libraries: (is_darwin ? [] : ['-Wl,--as-needed']) + dpdk_libraries,
         libraries_private: dpdk_extra_ldflags)
 
 platform_flags = []
-if not is_windows
+if not is_windows and not is_darwin
     platform_flags += ['-Wl,--export-dynamic'] # ELF only
 endif
 pkg.generate(name: 'DPDK', # main DPDK pkgconfig file
@@ -48,9 +48,9 @@ pkg.generate(name: 'DPDK', # main DPDK pkgconfig file
 Note that CFLAGS might contain an -march flag higher than typical baseline.
 This is required for a number of static inline functions in the public headers.''',
         requires: ['libdpdk-libs'],
-        libraries_private: ['-Wl,--whole-archive'] +
+        libraries_private: (is_darwin ? ['-Wl,-all_load'] : ['-Wl,--whole-archive']) +
             dpdk_drivers + dpdk_static_libraries +
-            ['-Wl,--no-whole-archive'] + platform_flags
+            (is_darwin ? [] : ['-Wl,--no-whole-archive']) + platform_flags
 )
 
 # For static linking with dependencies as shared libraries,

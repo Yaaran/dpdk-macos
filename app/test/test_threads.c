@@ -3,6 +3,9 @@
  */
 
 #include <string.h>
+#ifdef RTE_EXEC_ENV_DARWIN
+#include <sys/sysctl.h>
+#endif
 
 #include <rte_thread.h>
 #include <rte_debug.h>
@@ -127,6 +130,49 @@ test_thread_priority(void)
 
 	return 0;
 }
+
+#ifdef RTE_EXEC_ENV_DARWIN
+static uint32_t
+check_default_affinity(void *arg)
+{
+	const rte_cpuset_t *expected = arg;
+	rte_cpuset_t set;
+
+	if (rte_thread_get_affinity_by_id(rte_thread_self(), &set) != 0 ||
+			!CPU_EQUAL(&set, expected))
+		return 1;
+
+	/* A subsequent thread may reuse this pthread handle. */
+	CPU_ZERO(&set);
+	CPU_SET(0, &set);
+	return rte_thread_set_affinity_by_id(rte_thread_self(), &set);
+}
+
+static int
+test_thread_default_affinity(void)
+{
+	rte_cpuset_t expected;
+	int count;
+	size_t len = sizeof(count);
+
+	TEST_ASSERT_SUCCESS(sysctlbyname("hw.ncpu", &count, &len, NULL, 0),
+			"Cannot read logical CPU count");
+	TEST_ASSERT(count > 0, "No logical CPUs detected");
+	CPU_ZERO(&expected);
+	for (int i = 0; i < count && i < CPU_SETSIZE; i++)
+		CPU_SET(i, &expected);
+	for (int i = 0; i < 4; i++) {
+		rte_thread_t thread;
+		uint32_t ret;
+
+		TEST_ASSERT_SUCCESS(rte_thread_create(&thread, NULL, check_default_affinity,
+				&expected), "Failed to create thread");
+		TEST_ASSERT_SUCCESS(rte_thread_join(thread, &ret), "Failed to join thread");
+		TEST_ASSERT_SUCCESS(ret, "Unexpected default affinity on thread %d", i);
+	}
+	return TEST_SUCCESS;
+}
+#endif
 
 static int
 test_thread_affinity(void)
@@ -266,6 +312,9 @@ static struct unit_test_suite threads_test_suite = {
 	.unit_test_cases = {
 		TEST_CASE(test_thread_create_join),
 		TEST_CASE(test_thread_create_detach),
+#ifdef RTE_EXEC_ENV_DARWIN
+		TEST_CASE(test_thread_default_affinity),
+#endif
 		TEST_CASE(test_thread_affinity),
 		TEST_CASE(test_thread_priority),
 		TEST_CASE(test_thread_attributes_affinity),

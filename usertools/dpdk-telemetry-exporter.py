@@ -161,7 +161,7 @@ class TelemetrySocket:
     """
 
     def __init__(self, path: str):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM if sys.platform == "darwin" else socket.SOCK_SEQPACKET)
         self.sock.connect(path)
         data = json.loads(self.sock.recv(1024).decode())
         self.max_output_len = data["max_output_len"]

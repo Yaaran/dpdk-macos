@@ -20,7 +20,7 @@ test_errno(void)
 	const char *libc_retval;
 
 #ifndef RTE_EXEC_ENV_WINDOWS
-#ifdef RTE_EXEC_ENV_FREEBSD
+#if defined(RTE_EXEC_ENV_FREEBSD) || defined(RTE_EXEC_ENV_DARWIN)
 	/* BSD has a colon in the string, unlike linux */
 	const char unknown_code_result[] = "Unknown error: %d";
 #else

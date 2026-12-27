@@ -39,7 +39,7 @@ sources += files(
         'rte_service.c',
         'rte_version.c',
 )
-if is_linux or is_windows
+if is_linux or is_windows or is_darwin
     sources += files('eal_common_dynmem.c')
 endif
 if not is_windows

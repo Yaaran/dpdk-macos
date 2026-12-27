@@ -22,7 +22,7 @@ parser = argparse.ArgumentParser(
     formatter_class=argparse.RawDescriptionHelpFormatter,
 )
 parser.add_argument(
-    "--linker", choices=["gnu", "mingw", "mslinker", ], required=True, help="Linker type"
+    "--linker", choices=["gnu", "mingw", "mslinker", "darwin", ], required=True, help="Linker type"
 )
 parser.add_argument(
     "--abi-version",
@@ -85,7 +85,12 @@ for file in args.source:
             symbols[node] = {}
         symbols[node][symbol] = comment
 
-if args.linker == "mslinker":
+if args.linker == "darwin":
+    # ld64 exported symbols list: one C symbol per line, with its underscore
+    for key in sorted(symbols.keys()):
+        for symbol in sorted(symbols[key].keys()):
+            print(f"_{symbol}", file=args.output)
+elif args.linker == "mslinker":
     print("EXPORTS", file=args.output)
     for key in (ABI, "EXPERIMENTAL", "INTERNAL"):
         if key not in symbols:

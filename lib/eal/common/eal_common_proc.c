@@ -990,7 +990,10 @@ mp_request_sync(const char *dst, struct rte_mp_msg *req,
 	pending_req.request = req;
 	pending_req.reply = &msg;
 	pthread_condattr_init(&attr);
+#ifndef RTE_EXEC_ENV_DARWIN
+	/* macOS conditions wait on the wall clock only; see the wait below */
 	pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+#endif
 	pthread_cond_init(&pending_req.sync.cond, &attr);
 
 	exist = find_request_by_name(dst, req->name);
@@ -1013,8 +1016,26 @@ mp_request_sync(const char *dst, struct rte_mp_msg *req,
 	reply->nb_sent++;
 
 	do {
+#ifdef RTE_EXEC_ENV_DARWIN
+		/* the deadline is on the monotonic clock: wait for what is left of it */
+		struct timespec now, left = { 0, 0 };
+
+		if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 &&
+				(ts->tv_sec > now.tv_sec || (ts->tv_sec == now.tv_sec &&
+				ts->tv_nsec > now.tv_nsec))) {
+			left.tv_sec = ts->tv_sec - now.tv_sec;
+			left.tv_nsec = ts->tv_nsec - now.tv_nsec;
+			if (left.tv_nsec < 0) {
+				left.tv_sec--;
+				left.tv_nsec += 1000000000L;
+			}
+		}
+		ret = pthread_cond_timedwait_relative_np(&pending_req.sync.cond,
+				&pending_requests.lock, &left);
+#else
 		ret = pthread_cond_timedwait(&pending_req.sync.cond,
 				&pending_requests.lock, ts);
+#endif
 	} while (ret != 0 && ret != ETIMEDOUT);
 
 	TAILQ_REMOVE(&pending_requests.requests, &pending_req, next);

@@ -78,10 +78,14 @@ STR_ARG("--trace-dir", NULL, "Trace directory", trace_dir)
 STR_ARG("--trace-mode", NULL, "Trace mode", trace_mode)
 #endif
 
+#if defined(INCLUDE_ALL_ARG) || defined(RTE_EXEC_ENV_LINUX) || defined(RTE_EXEC_ENV_DARWIN)
+/* Tells the primary processes of one user apart: names their runtime directories */
+STR_ARG("--file-prefix", NULL, "Base filename of hugetlbfs files and name of the runtime directory", file_prefix)
+#endif
+
 #if defined(INCLUDE_ALL_ARG) || defined(RTE_EXEC_ENV_LINUX)
 /* Linux-only options */
 BOOL_ARG("--create-uio-dev", NULL, "Create /dev/uioX devices", create_uio_dev)
-STR_ARG("--file-prefix", NULL, "Base filename of hugetlbfs files", file_prefix)
 STR_ARG("--huge-dir", NULL, "Directory for hugepage files", huge_dir)
 OPT_STR_ARG("--huge-worker-stack", NULL, "Allocate worker thread stacks from hugepage memory, with optional size (kB)", huge_worker_stack)
 BOOL_ARG("--match-allocations", NULL, "Free hugepages exactly as allocated", match_allocations)
@@ -91,6 +95,11 @@ STR_ALIAS("--socket-mem", NULL, "Alias for --numa-mem", numa_mem)
 STR_ALIAS("--socket-limit", NULL, "Alias for --numa-limit", numa_limit)
 STR_ARG("--vfio-intr", NULL, "VFIO interrupt mode (legacy|msi|msix)", vfio_intr)
 STR_ARG("--vfio-vf-token", NULL, "VF token (UUID) shared between SR-IOV PF and VFs", vfio_vf_token)
+#endif
+
+#if defined(INCLUDE_ALL_ARG) || defined(RTE_EXEC_ENV_DARWIN)
+/* macOS-only options */
+BOOL_ARG("--nodma-socket", NULL, "Add NUMA socket 1, whose memory is not mapped for devices of the PCIPass extension", dma_socket)
 #endif
 
 /* undefine all used defines */

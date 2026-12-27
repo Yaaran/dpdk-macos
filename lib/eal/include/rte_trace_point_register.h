@@ -55,8 +55,14 @@ _tp ## _register (void) \
 	__VA_ARGS__ \
 }
 
+#ifdef __APPLE__
+#define __RTE_TRACE_POINT_SECTION "__DATA,__rte_trace_pt"
+#else
+#define __RTE_TRACE_POINT_SECTION "__rte_trace_point"
+#endif
+
 #define RTE_TRACE_POINT_REGISTER(trace, name) \
-rte_trace_point_t __rte_section("__rte_trace_point") __##trace; \
+rte_trace_point_t __rte_section(__RTE_TRACE_POINT_SECTION) __##trace; \
 static const char __##trace##_name[] = RTE_STR(name); \
 RTE_INIT(trace##_init) \
 { \

@@ -22,6 +22,14 @@
 #define EAL_DONTDUMP MADV_NOCORE
 #define EAL_DODUMP   MADV_CORE
 #define EAL_FIXED_NOREPLACE (MAP_FIXED | MAP_EXCL)
+#elif defined RTE_EXEC_ENV_DARWIN
+/*
+ * macOS keeps no memory out of core dumps on request, and cannot be asked to
+ * map at an address only if it is free: the address is given as a hint and
+ * the result is checked.
+ */
+#define EAL_FIXED_NOREPLACE 0
+#define EAL_MAP_CHECK_ADDRESS
 #else
 #error "EAL doesn't support this OS"
 #endif
@@ -41,6 +49,23 @@ mem_map(void *requested_addr, size_t size, int prot, int flags,
 	}
 	return virt;
 }
+
+#ifdef EAL_MAP_CHECK_ADDRESS
+/* The mapping must be at the address asked for, or it is not wanted. */
+static void *
+mem_map_at(void *requested_addr, size_t size, int prot, int flags,
+	int fd, uint64_t offset)
+{
+	void *virt = mem_map(requested_addr, size, prot, flags, fd, offset);
+
+	if (virt != NULL && requested_addr != NULL && virt != requested_addr) {
+		munmap(virt, size);
+		rte_errno = EEXIST;
+		return NULL;
+	}
+	return virt;
+}
+#endif
 
 static int
 mem_unmap(void *virt, size_t size)
@@ -73,6 +98,11 @@ eal_mem_reserve(void *requested_addr, size_t size, int flags)
 	if (flags & EAL_RESERVE_FORCE_ADDRESS_NOREPLACE)
 		sys_flags |= EAL_FIXED_NOREPLACE;
 
+#ifdef EAL_MAP_CHECK_ADDRESS
+	if ((flags & EAL_RESERVE_FORCE_ADDRESS_NOREPLACE) != 0 &&
+			(flags & EAL_RESERVE_FORCE_ADDRESS) == 0)
+		return mem_map_at(requested_addr, size, PROT_NONE, sys_flags, -1, 0);
+#endif
 	return mem_map(requested_addr, size, PROT_NONE, sys_flags, -1, 0);
 }
 
@@ -85,8 +115,15 @@ eal_mem_free(void *virt, size_t size)
 int
 eal_mem_set_dump(void *virt, size_t size, bool dump)
 {
+#ifdef EAL_DONTDUMP
 	int flags = dump ? EAL_DODUMP : EAL_DONTDUMP;
 	int ret = madvise(virt, size, flags);
+#else
+	int flags = 0;
+	int ret = 0;
+
+	RTE_SET_USED(dump);
+#endif
 	if (ret) {
 		EAL_LOG(DEBUG, "madvise(%p, %#zx, %d) failed: %s",
 				virt, size, flags, strerror(errno));
@@ -131,6 +168,11 @@ rte_mem_map(void *requested_addr, size_t size, int prot, int flags,
 	if (flags & RTE_MAP_FORCE_ADDRESS_NOREPLACE)
 		sys_flags |= EAL_FIXED_NOREPLACE;
 
+#ifdef EAL_MAP_CHECK_ADDRESS
+	if ((flags & RTE_MAP_FORCE_ADDRESS_NOREPLACE) != 0 &&
+			(flags & RTE_MAP_FORCE_ADDRESS) == 0)
+		return mem_map_at(requested_addr, size, sys_prot, sys_flags, fd, offset);
+#endif
 	return mem_map(requested_addr, size, sys_prot, sys_flags, fd, offset);
 }
 

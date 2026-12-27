@@ -25,7 +25,7 @@ const char *
 rte_strerror(int errnum)
 {
 	/* BSD puts a colon in the "unknown error" messages, Linux doesn't */
-#ifdef RTE_EXEC_ENV_FREEBSD
+#if defined(RTE_EXEC_ENV_FREEBSD) || defined(RTE_EXEC_ENV_DARWIN)
 	static const char *sep = ":";
 #else
 	static const char *sep = "";

@@ -92,10 +92,19 @@ log_syslog_close(__rte_unused void *c)
 	return 0;
 }
 
+#ifdef __APPLE__
+/* BSD streams: funopen() in place of fopencookie(). */
+static int
+log_syslog_write_bsd(void *c, const char *buf, int size)
+{
+	return (int)log_syslog_write(c, buf, (size_t)size);
+}
+#else
 static cookie_io_functions_t log_syslog_func = {
 	.write = log_syslog_write,
 	.close = log_syslog_close,
 };
+#endif
 
 
 FILE *
@@ -106,5 +115,10 @@ log_syslog_open(const char *id)
 	openlog(id, option, log_facility);
 
 	/* redirect other log messages to syslog as well */
+#ifdef __APPLE__
+	/* a cookie is required to be non-NULL; its value is not used */
+	return funopen(&log_facility, NULL, log_syslog_write_bsd, NULL, log_syslog_close);
+#else
 	return fopencookie(NULL, "w", log_syslog_func);
+#endif
 }

@@ -42,6 +42,15 @@ test_alarm(void)
 	TEST_ASSERT_FAIL(rte_eal_alarm_set(UINT64_MAX - 1, test_alarm_callback, NULL),
 			 "Expected rte_eal_alarm_set to fail with (UINT64_MAX-1) us value");
 
+#ifdef RTE_EXEC_ENV_DARWIN
+	/* EVFILT_TIMER with NOTE_NSECONDS uses a signed nanosecond count. */
+	ret = rte_eal_alarm_set(INTPTR_MAX / 1000 + 1, test_alarm_callback,
+				RTE_PTR_UNQUAL(&later));
+	if (ret == 0)
+		rte_eal_alarm_cancel(test_alarm_callback, RTE_PTR_UNQUAL(&later));
+	TEST_ASSERT_EQUAL(ret, -EINVAL, "Accepted an unrepresentable kqueue timeout");
+#endif
+
 	/* check if it will fail to set alarm with null callback parameter */
 	TEST_ASSERT_FAIL(rte_eal_alarm_set(US_PER_SEC, NULL, NULL),
 			 "Expected rte_eal_alarm_set to fail with null callback parameter");
@@ -72,6 +81,19 @@ test_alarm(void)
 	ret = rte_eal_alarm_cancel(test_alarm_callback, RTE_PTR_UNQUAL(&later));
 	TEST_ASSERT(ret == 1, "Canceling ten second alarm failed %d: %s",
 		    ret, rte_strerror(rte_errno));
+
+	/* Removing the last alarm must leave the timer usable again. */
+	TEST_ASSERT_SUCCESS(rte_eal_alarm_set(1000, test_alarm_callback,
+			    RTE_PTR_UNQUAL(&later)), "Rearming after cancellation failed");
+	for (unsigned int i = 0; i < 1000; i++) {
+		if (rte_atomic_load_explicit(&later, rte_memory_order_acquire))
+			break;
+		rte_delay_us_sleep(1000);
+	}
+	ret = rte_eal_alarm_cancel(test_alarm_callback, RTE_PTR_UNQUAL(&later));
+	TEST_ASSERT(ret == 0 && rte_errno == ENOENT &&
+		    rte_atomic_load_explicit(&later, rte_memory_order_acquire),
+		    "Rearmed alarm did not expire");
 
 	return 0;
 }

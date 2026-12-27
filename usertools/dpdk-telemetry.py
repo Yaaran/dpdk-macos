@@ -377,7 +377,7 @@ def list_fp():
 def handle_socket(args, path):
     """Connect to socket and handle user input"""
     prompt = ""  # this evaluates to false in conditions
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM if sys.platform == "darwin" else socket.SOCK_SEQPACKET)
     global CMDS
 
     if os.isatty(sys.stdin.fileno()):

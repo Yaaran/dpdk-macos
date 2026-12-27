@@ -6,7 +6,9 @@
 #include <eal_export.h>
 #include "rte_cpuflags.h"
 
+#ifndef __APPLE__
 #include <elf.h>
+#endif
 #include <fcntl.h>
 #include <assert.h>
 #include <unistd.h>

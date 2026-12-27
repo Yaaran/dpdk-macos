@@ -80,8 +80,12 @@ eal_dynmem_memseg_lists_init(void)
 			int socket_id = rte_socket_id_by_idx(i);
 
 #ifndef RTE_EAL_NUMA_AWARE_HUGEPAGES
-			/* we can still sort pages by socket in legacy mode */
-			if (!internal_conf->legacy_mem && socket_id > 0)
+			/*
+			 * we can still sort pages by socket in legacy mode,
+			 * and macOS can have a socket of its own making
+			 */
+			if (!internal_conf->legacy_mem && socket_id > 0 &&
+					!internal_conf->dma_socket)
 				break;
 #endif
 			memtypes[cur_type].page_sz = hugepage_sz;

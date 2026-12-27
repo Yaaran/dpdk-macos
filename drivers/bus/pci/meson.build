@@ -22,6 +22,14 @@ if is_freebsd
     )
     includes += include_directories('bsd')
 endif
+if exec_env == 'darwin'
+    sources += files('darwin/pci.c')
+    headers += files('darwin/rte_pci_darwin.h')
+    includes += include_directories('darwin')
+    # the interface of the PCIPass driver extension, kept with the extension
+    includes += include_directories('../../../kernel/darwin/pcipass')
+    ext_deps += dependency('appleframeworks', modules: ['IOKit', 'CoreFoundation'])
+endif
 if is_windows
     sources += files(
             'windows/pci.c',

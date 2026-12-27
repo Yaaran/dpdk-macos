@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <unistd.h>
 
+#include <rte_atomic.h>
 #include <rte_common.h>
 #include <rte_cycles.h>
 #include <rte_interrupts.h>
@@ -28,7 +29,7 @@ enum test_interrupt_handle_type {
 };
 
 /* flag of if callback is called */
-static volatile int flag;
+static RTE_ATOMIC(int) flag;
 static struct rte_intr_handle *intr_handles[TEST_INTERRUPT_HANDLE_MAX];
 static enum test_interrupt_handle_type test_intr_type =
 				TEST_INTERRUPT_HANDLE_MAX;
@@ -289,13 +290,13 @@ test_interrupt_callback(void *arg)
 
 	if (test_intr_type >= TEST_INTERRUPT_HANDLE_MAX) {
 		printf("invalid interrupt type\n");
-		flag = -1;
+		rte_atomic_store_explicit(&flag, -1, rte_memory_order_relaxed);
 		return;
 	}
 
 	if (test_interrupt_handle_sanity_check(intr_handle) < 0) {
 		printf("null or invalid intr_handle for %s\n", __func__);
-		flag = -1;
+		rte_atomic_store_explicit(&flag, -1, rte_memory_order_relaxed);
 		return;
 	}
 
@@ -303,13 +304,13 @@ test_interrupt_callback(void *arg)
 			test_interrupt_callback, arg) >= 0) {
 		printf("%s: unexpectedly able to unregister itself\n",
 			__func__);
-		flag = -1;
+		rte_atomic_store_explicit(&flag, -1, rte_memory_order_relaxed);
 		return;
 	}
 
 	test_intr_handle = intr_handles[test_intr_type];
 	if (test_interrupt_handle_compare(intr_handle, test_intr_handle) == 0)
-		flag = 1;
+		rte_atomic_store_explicit(&flag, 1, rte_memory_order_relaxed);
 }
 
 /**
@@ -321,7 +322,7 @@ test_interrupt_callback_1(void *arg)
 	struct rte_intr_handle *intr_handle = arg;
 	if (test_interrupt_handle_sanity_check(intr_handle) < 0) {
 		printf("null or invalid intr_handle for %s\n", __func__);
-		flag = -1;
+		rte_atomic_store_explicit(&flag, -1, rte_memory_order_relaxed);
 		return;
 	}
 }
@@ -462,7 +463,7 @@ test_interrupt_full_path_check(enum test_interrupt_handle_type intr_type)
 	int count;
 	struct rte_intr_handle *test_intr_handle;
 
-	flag = 0;
+	rte_atomic_store_explicit(&flag, 0, rte_memory_order_relaxed);
 	test_intr_handle = intr_handles[intr_type];
 	test_intr_type = intr_type;
 	if (rte_intr_callback_register(test_intr_handle,
@@ -471,12 +472,25 @@ test_interrupt_full_path_check(enum test_interrupt_handle_type intr_type)
 		return -1;
 	}
 
+	/* Removing another callback must leave the first one armed. */
+	if (intr_type == TEST_INTERRUPT_HANDLE_VALID) {
+		TEST_ASSERT_SUCCESS(rte_intr_callback_register(test_intr_handle,
+				    test_interrupt_callback_1, test_intr_handle),
+				    "Cannot register second callback");
+		TEST_ASSERT_EQUAL(rte_intr_callback_unregister(test_intr_handle,
+				  test_interrupt_callback_1, test_intr_handle), 1,
+				  "Cannot remove second callback");
+	}
+
 	if (test_interrupt_trigger_interrupt() < 0)
 		return -1;
 
 	/* check flag */
-	for (count = 0; flag == 0 && count < 3; count++)
+	for (count = 0; count < 3; count++) {
+		if (rte_atomic_load_explicit(&flag, rte_memory_order_relaxed) != 0)
+			break;
 		rte_delay_ms(TEST_INTERRUPT_CHECK_INTERVAL);
+	}
 
 	rte_delay_ms(TEST_INTERRUPT_CHECK_INTERVAL);
 	while ((count =
@@ -487,10 +501,10 @@ test_interrupt_full_path_check(enum test_interrupt_handle_type intr_type)
 			return -1;
 	}
 
-	if (flag == 0) {
+	if (rte_atomic_load_explicit(&flag, rte_memory_order_relaxed) == 0) {
 		printf("callback has not been called\n");
 		return -1;
-	} else if (flag < 0) {
+	} else if (rte_atomic_load_explicit(&flag, rte_memory_order_relaxed) < 0) {
 		printf("it has internal error in callback\n");
 		return -1;
 	}

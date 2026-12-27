@@ -73,6 +73,7 @@ struct internal_config {
 	 * shared files or runtime data.
 	 */
 	volatile unsigned create_uio_dev; /**< true to create /dev/uioX devices */
+	volatile unsigned dma_socket; /**< macOS: extra socket with memory not mapped for devices */
 	volatile enum rte_proc_type_t process_type; /**< multi-process proc type */
 	/** true to try allocating memory on specific NUMA nodes */
 	volatile unsigned force_numa;
