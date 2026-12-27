@@ -314,6 +314,7 @@ struct rte_eth_stats {
 #define RTE_ETH_SPEED_NUM_40G      40000 /**<  40 Gbps */
 #define RTE_ETH_SPEED_NUM_50G      50000 /**<  50 Gbps */
 #define RTE_ETH_SPEED_NUM_56G      56000 /**<  56 Gbps */
+#define RTE_ETH_SPEED_NUM_80G      80000 /**< 80 Gbps */
 #define RTE_ETH_SPEED_NUM_100G    100000 /**< 100 Gbps */
 #define RTE_ETH_SPEED_NUM_200G    200000 /**< 200 Gbps */
 #define RTE_ETH_SPEED_NUM_400G    400000 /**< 400 Gbps */

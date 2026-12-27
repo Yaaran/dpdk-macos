@@ -61,6 +61,7 @@ drivers = [
         'softnic',
         'sxe2',
         'tap',
+        'thunderbolt',
         'thunderx',
         'txgbe',
         'vdev_netvsc',

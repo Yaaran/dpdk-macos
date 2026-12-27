@@ -3323,6 +3323,9 @@ rte_eth_link_speed_to_str(uint32_t link_speed)
 	case RTE_ETH_SPEED_NUM_56G:
 		ret = "56 Gbps";
 		break;
+	case RTE_ETH_SPEED_NUM_80G:
+		ret = "80 Gbps";
+		break;
 	case RTE_ETH_SPEED_NUM_100G:
 		ret = "100 Gbps";
 		break;

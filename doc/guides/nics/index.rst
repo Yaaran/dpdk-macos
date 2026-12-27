@@ -70,6 +70,7 @@ Network Interface Controller Drivers
     softnic
     sxe2
     tap
+    thunderbolt
     thunderx
     txgbe
     vdev_netvsc
