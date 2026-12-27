@@ -64,6 +64,12 @@ New Features
   in different working directories. Rebuild primaries and secondaries
   together because the shared memory object names have changed.
 
+* **Fixed multiprocess replies through runtime directory aliases.**
+
+  EAL now matches replies when the sender and receiver use different
+  paths to the same socket, for example ``/var/run`` and ``/private/var/run``
+  on macOS. Both processes must be able to resolve both paths.
+
 * **Fixed DriverKit application builds on macOS.**
 
   The DPDK Host build now includes the supervisor and worker when the
@@ -155,6 +161,26 @@ New Features
   ``dpdk-hostd`` stops its workers for the sleep and starts them after the wake.
   The PCIPass extension, now 0.9, ends every connection before the card loses
   its power and refuses calls until the wake.
+
+* **Fixed device event callbacks under overlapping events.**
+
+  Two events for one device, delivered at the same time, left a callback
+  marked idle while it was still running, and unregistering it then
+  could free an entry still in use.
+  ``rte_dev_event_callback_process()`` now counts the running invocations.
+
+* **Fixed ring leaks in the ring ethdev driver.**
+
+  Rings created by the driver are now freed when fewer queues are configured
+  than were created, when the probe fails, and at close after the queues
+  were released.
+
+* **Fixed packet and buffer leaks in the null ethdev driver.**
+
+  In copy mode, transmitted packets are now returned to their pool, and
+  the queues' copy buffers are freed at close. Rx queue setup refuses a pool
+  whose buffers are smaller than the configured packet size, and the
+  ``copy`` and ``no-rx`` arguments together now fail the probe.
 
 * **Added pile stack and mempool driver.**
 
@@ -346,6 +372,15 @@ New Features
 
   Added macOS support and a fallback for live captures on interfaces
   that only provide microsecond timestamp precision.
+  The driver now honors deferred Rx and Tx queue startup and reports queue
+  information through ethdev.
+  The reported maximum frame length includes the FCS so that short snapshots
+  and the advertised MTU limits work with ethdev validation.
+  Rx queue setup now checks for space for the outer VLAN tag when scatter
+  is disabled. Port telemetry reports the configured scatter mode.
+  Secondary processes now reuse the primary's stream configuration and
+  preserve existing output captures and queue state on attach and detach.
+  File output in a secondary requires libpcap with ``pcap_dump_open_append()``.
 
 * **Updated Solarflare network driver.**
 
@@ -583,6 +618,41 @@ Removed Items
 API Changes
 -----------
 
+* eal: ``rte_eal_mp_remote_launch()`` now returns ``-EPIPE`` on a worker pipe error.
+  Both ``rte_eal_remote_launch()`` and ``rte_eal_mp_remote_launch()``
+  reject a NULL function with ``-EINVAL``.
+  On failure, neither function invokes the requested callback on any lcore.
+
+* eal: ``-S`` and the deprecated ``-s`` now select only enabled worker lcores
+  after remapping and preserve their indices.
+  Including the main lcore or an unavailable lcore is an error.
+
+* eal: ``rte_thread_create_control()`` now returns a negative error number
+  when setting the new thread's CPU affinity fails, as documented.
+
+* service: ``rte_service_lcore_add()`` now rejects the main lcore,
+  disabled lcores and registered non-EAL threads with ``-EINVAL``.
+  ``rte_service_start_with_defaults()`` now propagates worker launch errors
+  and stops the lcores started by that call if a subsequent launch fails.
+  The default mapping skips unregistered service IDs in round-robin assignments.
+  A failed ``rte_service_lcore_start()`` leaves the service lcore stopped.
+  Removing or resetting service lcores releases only their own mappings.
+  ``rte_service_may_be_active()`` now tracks outstanding callbacks on application
+  lcores and removed service lcores and clears the activity indication after unmapping.
+  ``rte_service_component_unregister()`` returns ``-EBUSY`` without changing
+  the service when both runstates are enabled or a callback may still be active.
+  A delayed application iteration cannot enter a replacement service after
+  its original registration has been removed.
+
+* service: A newly registered service starts with zero statistics even when
+  its ID is reused. ``rte_service_dump()`` reports zero calls for an unused service.
+  Service totals include calls from application lcores and former service lcores.
+  ``rte_service_lcore_attr_reset_all()`` resets both loop and cycle counts.
+  Concurrent worker updates no longer restore pre-reset counts.
+
+* service: ``rte_service_set_stats_enable()`` and ``rte_service_set_runstate_mapped_check()``
+  return ``-EINVAL`` for an invalid service ID as documented.
+
 * eal: Improved pointer arithmetic macros.
 
   * ``RTE_PTR_ADD``, ``RTE_PTR_SUB``, ``RTE_PTR_ALIGN``, ``RTE_PTR_ALIGN_CEIL``,
@@ -632,6 +702,9 @@ API Changes
   * Removed the deprecated and obsolete ``flushthresh`` field.
   * Removed the ``unused`` field.
   * Changed the ``objs`` array from fixed size to variable size.
+
+* ethdev: ``rte_eth_dev_configure()`` now rejects MTU requests above 65535
+  before converting them to the port's 16-bit MTU.
 
 * ethdev: Updated multi-queue mode validation at port configuration time.
 

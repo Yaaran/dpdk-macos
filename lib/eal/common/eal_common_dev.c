@@ -81,7 +81,7 @@ struct dev_event_callback {
 	rte_dev_event_cb_fn cb_fn;            /**< Callback address */
 	void *cb_arg;                         /**< Callback parameter */
 	char *dev_name;	 /**< Callback device name, NULL is for all device */
-	uint32_t active;                      /**< Callback is executing */
+	uint32_t active;                      /**< Invocations in progress */
 };
 
 /** @internal Structure to keep track of registered callbacks */
@@ -665,12 +665,13 @@ rte_dev_event_callback_process(const char *device_name,
 			if (strcmp(cb_lst->dev_name, device_name))
 				continue;
 		}
-		cb_lst->active = 1;
+		/* Another event can enter the same callback while unlocked. */
+		cb_lst->active++;
 		rte_spinlock_unlock(&dev_event_lock);
 		cb_lst->cb_fn(device_name, event,
 				cb_lst->cb_arg);
 		rte_spinlock_lock(&dev_event_lock);
-		cb_lst->active = 0;
+		cb_lst->active--;
 	}
 	rte_spinlock_unlock(&dev_event_lock);
 }

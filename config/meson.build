@@ -303,6 +303,10 @@ endif
 if (pcap_dep.found() and cc.has_header('pcap.h', dependencies: pcap_dep)
         and cc.links(min_c_code, dependencies: pcap_dep))
     dpdk_conf.set('RTE_HAS_LIBPCAP', 1)
+    if cc.has_function('pcap_dump_open_append', prefix: '#include <pcap.h>',
+            dependencies: pcap_dep)
+        dpdk_conf.set('RTE_HAS_PCAP_DUMP_OPEN_APPEND', 1)
+    endif
     dpdk_extra_ldflags += '-l@0@'.format(pcap_lib)
 endif
 

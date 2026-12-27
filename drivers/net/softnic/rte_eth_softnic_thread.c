@@ -8,6 +8,7 @@
 #include <rte_common.h>
 #include <rte_cycles.h>
 #include <rte_lcore.h>
+#include <rte_pause.h>
 #include <rte_service_component.h>
 #include <rte_ring.h>
 
@@ -183,6 +184,8 @@ thread_sc_service_down(struct pmd_internals *softnic, uint32_t thread_id)
 	/* service unregister */
 	rte_service_runstate_set(t->service_id, 0);
 	rte_service_component_runstate_set(t->service_id, 0);
+	while (rte_service_may_be_active(t->service_id) == 1)
+		rte_pause();
 	rte_service_component_unregister(t->service_id);
 
 	t->service_id = UINT32_MAX;

@@ -5,6 +5,7 @@
 #ifndef _PROCESS_H_
 #define _PROCESS_H_
 
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -15,13 +16,19 @@
  */
 int process_dup(const char *const argv[], int numargs, const char *env_value);
 
+/* Return TEST_SKIPPED when the primary cannot share memory with a secondary. */
+int check_mp_support(void);
+
+/* Format one --lcores mapping using a CPU assigned to this lcore. */
+int process_lcore_arg(unsigned int lcore, char *buf, size_t len);
+
 /*
  * Return a --file-prefix=XXXX argument
- * Note: only Linux supports file prefixes.
+ * Return an empty string on systems without file prefixes.
  */
 const char *file_prefix_arg(void);
 
-#ifdef RTE_EXEC_ENV_LINUX
+#if defined(RTE_EXEC_ENV_LINUX) || defined(RTE_EXEC_ENV_DARWIN)
 /* Get current hugepage file prefix */
 char *get_current_prefix(char *prefix, int size);
 #endif

@@ -26,6 +26,7 @@
 #include <rte_lcore.h>
 #include <rte_branch_prediction.h>
 #include <rte_ring.h>
+#include <rte_stdatomic.h>
 #include <rte_mempool.h>
 #include <rte_mbuf.h>
 #include <rte_random.h>
@@ -72,7 +73,7 @@
 
 #ifdef RTE_MBUF_REFCNT_ATOMIC
 
-static volatile uint32_t refcnt_stop_workers;
+static RTE_ATOMIC(bool) refcnt_stop_workers;
 static unsigned refcnt_lcore[RTE_MAX_LCORE];
 
 #endif
@@ -1017,7 +1018,7 @@ test_refcnt_worker(void *arg)
 	printf("%s started at lcore %u\n", __func__, lcore);
 
 	free = 0;
-	while (refcnt_stop_workers == 0) {
+	while (!rte_atomic_load_explicit(&refcnt_stop_workers, rte_memory_order_relaxed)) {
 		if (rte_ring_dequeue(refcnt_mbuf_ring, &mp) == 0) {
 			free++;
 			rte_pktmbuf_free(mp);
@@ -1101,8 +1102,7 @@ test_refcnt_main(struct rte_mempool *refcnt_pool,
 	for (i = 0; i != REFCNT_MAX_ITER; i++)
 		test_refcnt_iter(lcore, i, refcnt_pool, refcnt_mbuf_ring);
 
-	refcnt_stop_workers = 1;
-	rte_wmb();
+	rte_atomic_store_explicit(&refcnt_stop_workers, true, rte_memory_order_relaxed);
 
 	printf("%s finished at lcore %u\n", __func__, lcore);
 	return 0;
@@ -1146,10 +1146,13 @@ test_refcnt_mbuf(void)
 		goto err;
 	}
 
-	refcnt_stop_workers = 0;
+	rte_atomic_store_explicit(&refcnt_stop_workers, false, rte_memory_order_relaxed);
 	memset(refcnt_lcore, 0, sizeof (refcnt_lcore));
 
-	rte_eal_mp_remote_launch(test_refcnt_worker, refcnt_mbuf_ring, SKIP_MAIN);
+	if (rte_eal_mp_remote_launch(test_refcnt_worker, refcnt_mbuf_ring, SKIP_MAIN) != 0) {
+		printf("%s: cannot launch reference count workers\n", __func__);
+		goto err;
+	}
 
 	test_refcnt_main(refcnt_pool, refcnt_mbuf_ring);
 
@@ -1205,6 +1208,7 @@ test_failing_mbuf_sanity_check(struct rte_mempool *pktmbuf_pool)
 {
 	struct rte_mbuf *buf;
 	struct rte_mbuf badbuf;
+	int ret = TEST_FAILED;
 
 	printf("Checking rte_mbuf_sanity_check for failure conditions\n");
 
@@ -1215,20 +1219,20 @@ test_failing_mbuf_sanity_check(struct rte_mempool *pktmbuf_pool)
 
 	printf("Checking good mbuf initially\n");
 	if (!mbuf_check_pass(buf))
-		return -1;
+		goto out;
 
 	printf("Now checking for error conditions\n");
 
 	if (mbuf_check_pass(NULL)) {
 		printf("Error with NULL mbuf test\n");
-		return -1;
+		goto out;
 	}
 
 	badbuf = *buf;
 	badbuf.pool = NULL;
 	if (mbuf_check_pass(&badbuf)) {
 		printf("Error with bad-pool mbuf test\n");
-		return -1;
+		goto out;
 	}
 
 	if (RTE_IOVA_IN_MBUF) {
@@ -1236,7 +1240,7 @@ test_failing_mbuf_sanity_check(struct rte_mempool *pktmbuf_pool)
 		rte_mbuf_iova_set(&badbuf, 0);
 		if (mbuf_check_pass(&badbuf)) {
 			printf("Error with bad-physaddr mbuf test\n");
-			return -1;
+			goto out;
 		}
 	}
 
@@ -1244,24 +1248,27 @@ test_failing_mbuf_sanity_check(struct rte_mempool *pktmbuf_pool)
 	badbuf.buf_addr = NULL;
 	if (mbuf_check_pass(&badbuf)) {
 		printf("Error with bad-addr mbuf test\n");
-		return -1;
+		goto out;
 	}
 
 	badbuf = *buf;
 	badbuf.refcnt = 0;
 	if (mbuf_check_pass(&badbuf)) {
 		printf("Error with bad-refcnt(0) mbuf test\n");
-		return -1;
+		goto out;
 	}
 
 	badbuf = *buf;
 	badbuf.refcnt = UINT16_MAX;
 	if (mbuf_check_pass(&badbuf)) {
 		printf("Error with bad-refcnt(MAX) mbuf test\n");
-		return -1;
+		goto out;
 	}
 
-	return 0;
+	ret = TEST_SUCCESS;
+out:
+	rte_pktmbuf_free(buf);
+	return ret;
 }
 
 #endif /* !RTE_EXEC_ENV_WINDOWS */

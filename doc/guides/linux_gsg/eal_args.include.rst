@@ -95,7 +95,9 @@ Lcore-related options
 
 *   ``-S, --service-corelist <service core list>``
 
-    List of cores to be used as service cores.
+    List of enabled worker lcore IDs to use as service cores.
+    Use comma-separated IDs or ascending ranges, excluding the main lcore.
+    With ``-l 0-3 -R=10 -S 12-13``, lcores 12 and 13 run services on CPUs 2 and 3.
 
 
 Device-related options

@@ -7,13 +7,13 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <inttypes.h>
-#include <libgen.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -36,10 +36,11 @@
 
 static RTE_ATOMIC(int) mp_fd = -1;
 static rte_thread_t mp_handle_tid;
-static char mp_filter[UNIX_PATH_MAX];   /* Filter for secondary process sockets */
+static const char mp_filter[] = MP_SOCKET_FNAME "_*";
 static char mp_dir_path[UNIX_PATH_MAX]; /* The directory path for all mp sockets */
+static char mp_primary_path[UNIX_PATH_MAX];
+static char mp_local_path[UNIX_PATH_MAX];
 static pthread_mutex_t mp_mutex_action = PTHREAD_MUTEX_INITIALIZER;
-static char peer_name[UNIX_PATH_MAX];
 
 struct action_entry {
 	TAILQ_ENTRY(action_entry) next;
@@ -130,14 +131,31 @@ async_reply_handle_thread_unsafe(struct pending_request *req);
 static void
 trigger_async_action(struct pending_request *req);
 
+/* The peer may have bound its socket through another path to the runtime directory. */
+static bool
+same_socket(const char *a, const char *b)
+{
+	const char *base_a, *base_b;
+	struct stat sa, sb;
+
+	if (strcmp(a, b) == 0)
+		return true;
+	/* Distinct secondary sockets have different names. Avoid a stat for each peer. */
+	base_a = strrchr(a, '/');
+	base_b = strrchr(b, '/');
+	if (base_a == NULL || base_b == NULL || strcmp(base_a, base_b) != 0)
+		return false;
+	return stat(a, &sa) == 0 && S_ISSOCK(sa.st_mode) && stat(b, &sb) == 0 &&
+		sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
 static struct pending_request *
 find_request_by_name(const char *dst, const char *act_name)
 {
 	struct pending_request *r;
 
 	TAILQ_FOREACH(r, &pending_requests.requests, next) {
-		if (!strcmp(r->dst, dst) &&
-		    !strcmp(r->request->name, act_name))
+		if (strcmp(r->request->name, act_name) == 0 && same_socket(r->dst, dst))
 			break;
 	}
 
@@ -155,21 +173,6 @@ find_async_request_by_id(unsigned long id)
 	}
 
 	return NULL;
-}
-
-/*
- * Combine prefix and name(optional) to return unix domain socket path
- * return the number of characters that would have been put into buffer.
- */
-static int
-create_socket_path(const char *name, char *buf, size_t len)
-{
-	const char *prefix = eal_mp_socket_path();
-
-	if (strlen(name) > 0)
-		return snprintf(buf, len, "%s_%s", prefix, name);
-	else
-		return strlcpy(buf, prefix, len);
 }
 
 RTE_EXPORT_SYMBOL(rte_eal_primary_proc_alive)
@@ -579,48 +582,46 @@ static int
 open_socket_fd(void)
 {
 	struct sockaddr_un un = { .sun_family = AF_UNIX };
+	char peer_name[UNIX_PATH_MAX] = "";
+	int fd;
 
-	peer_name[0] = '\0';
 	if (rte_eal_process_type() == RTE_PROC_SECONDARY)
 		snprintf(peer_name, sizeof(peer_name),
 				"%d_%"PRIx64, getpid(), rte_rdtsc());
 
-	if (create_socket_path(peer_name, un.sun_path, sizeof(un.sun_path))
-			>= (int)sizeof(un.sun_path)) {
+	if (eal_mp_socket_path(un.sun_path, sizeof(un.sun_path), mp_dir_path, peer_name) < 0) {
 		EAL_LOG(ERR, "peer '%s' socket path too long", peer_name);
+		rte_errno = ENAMETOOLONG;
 		return -1;
 	}
 
-	mp_fd = socket(AF_UNIX, SOCK_DGRAM, 0);
-	if (mp_fd < 0) {
-		EAL_LOG(ERR, "failed to create unix socket");
+	fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+	if (fd < 0) {
+		rte_errno = errno;
+		EAL_LOG(ERR, "failed to create unix socket: %s", strerror(rte_errno));
 		return -1;
 	}
 
 	unlink(un.sun_path); /* May still exist since last run */
 
-	if (bind(mp_fd, (struct sockaddr *)&un, sizeof(un)) < 0) {
+	if (bind(fd, (struct sockaddr *)&un, sizeof(un)) < 0) {
+		rte_errno = errno;
 		EAL_LOG(ERR, "failed to bind %s: %s",
-			un.sun_path, strerror(errno));
-		close(mp_fd);
+			un.sun_path, strerror(rte_errno));
+		close(fd);
 		return -1;
 	}
 
+	strlcpy(mp_local_path, un.sun_path, sizeof(mp_local_path));
 	EAL_LOG(INFO, "Multi-process socket %s", un.sun_path);
-	return mp_fd;
+	return fd;
 }
 
 static void
 close_socket_fd(int fd)
 {
-	char path[UNIX_PATH_MAX];
-
 	close(fd);
-
-	if (create_socket_path(peer_name, path, sizeof(path)) < 0)
-		EAL_LOG(ERR, "file prefix path for peer '%s' too long", peer_name);
-	else
-		unlink(path);
+	unlink(mp_local_path);
 }
 
 /* callback in secondary when primary has exited */
@@ -645,8 +646,8 @@ mp_primary_exited(const struct rte_mp_msg *msg, const void *peer __rte_unused)
 int
 rte_mp_channel_init(void)
 {
-	char path[UNIX_PATH_MAX];
-	int dir_fd;
+	int dir_fd, fd, ret;
+	bool secondary = rte_eal_process_type() == RTE_PROC_SECONDARY;
 
 	if (eal_mp_is_disabled()) {
 		EAL_LOG(DEBUG, "Multi-process support is disabled");
@@ -654,47 +655,48 @@ rte_mp_channel_init(void)
 		return -1;
 	}
 
-	/* create filter path */
-	if (create_socket_path("*", path, sizeof(path)) < 0) {
+	if (strlcpy(mp_dir_path, rte_eal_get_runtime_dir(), sizeof(mp_dir_path)) >=
+			sizeof(mp_dir_path) ||
+			eal_mp_socket_path(mp_primary_path, sizeof(mp_primary_path),
+				mp_dir_path, "") < 0) {
 		EAL_LOG(ERR, "file prefix path too long");
 		rte_errno = ENAMETOOLONG;
 		return -1;
 	}
 
-	rte_basename(path, mp_filter, sizeof(mp_filter));
-	strlcpy(mp_dir_path, dirname(path), sizeof(mp_dir_path));
-
 	/* lock the directory */
 	dir_fd = open(mp_dir_path, O_RDONLY);
 	if (dir_fd < 0) {
+		rte_errno = errno;
 		EAL_LOG(ERR, "failed to open %s: %s",
-			mp_dir_path, strerror(errno));
+			mp_dir_path, strerror(rte_errno));
 		return -1;
 	}
 
-	if (flock(dir_fd, LOCK_EX)) {
+	if (flock(dir_fd, LOCK_EX) != 0) {
+		rte_errno = errno;
 		EAL_LOG(ERR, "failed to lock %s: %s",
-			mp_dir_path, strerror(errno));
-		close(dir_fd);
-		return -1;
+			mp_dir_path, strerror(rte_errno));
+		goto fail;
 	}
 
-	if (open_socket_fd() < 0) {
-		close(dir_fd);
-		return -1;
-	}
+	fd = open_socket_fd();
+	if (fd < 0)
+		goto fail;
 
 	/* listen for quit message from primary */
-	if (rte_eal_process_type() == RTE_PROC_SECONDARY)
-		rte_mp_action_register(EAL_MP, mp_primary_exited);
+	if (secondary && rte_mp_action_register(EAL_MP, mp_primary_exited) < 0)
+		goto fail_socket;
 
-	if (rte_thread_create_internal_control(&mp_handle_tid, "mp-msg",
-			mp_handle, NULL) < 0) {
-		EAL_LOG(ERR, "failed to create mp thread: %s",
-			strerror(errno));
-		close(dir_fd);
-		close(rte_atomic_exchange_explicit(&mp_fd, -1, rte_memory_order_relaxed));
-		return -1;
+	rte_atomic_store_explicit(&mp_fd, fd, rte_memory_order_relaxed);
+	ret = rte_thread_create_internal_control(&mp_handle_tid, "mp-msg", mp_handle, NULL);
+	if (ret < 0) {
+		rte_errno = -ret;
+		EAL_LOG(ERR, "failed to create mp thread: %s", strerror(rte_errno));
+		rte_atomic_store_explicit(&mp_fd, -1, rte_memory_order_relaxed);
+		if (secondary)
+			rte_mp_action_unregister(EAL_MP);
+		goto fail_socket;
 	}
 
 	/* unlock the directory */
@@ -702,12 +704,21 @@ rte_mp_channel_init(void)
 	close(dir_fd);
 
 	return 0;
+
+fail_socket:
+	close_socket_fd(fd);
+fail:
+	close(dir_fd);
+	return -1;
 }
 
 void
 rte_mp_channel_cleanup(void)
 {
 	int fd;
+
+	if (rte_atomic_load_explicit(&mp_fd, rte_memory_order_relaxed) < 0)
+		return;
 
 	/* Primary exiting, tell all secondary processes */
 	if (rte_eal_process_type() == RTE_PROC_PRIMARY) {
@@ -718,15 +729,22 @@ rte_mp_channel_cleanup(void)
 		msg.len_param = sizeof(req);
 
 		rte_mp_sendmsg(&msg);
-	} else {
-		rte_mp_action_unregister(EAL_MP);
 	}
 
 	fd = rte_atomic_exchange_explicit(&mp_fd, -1, rte_memory_order_relaxed);
 	if (fd < 0)
 		return;
 
-	if (pthread_self() != (pthread_t)mp_handle_tid.opaque_id) {
+	if (rte_eal_process_type() == RTE_PROC_SECONDARY)
+		rte_mp_action_unregister(EAL_MP);
+
+	if (rte_thread_equal(rte_thread_self(), mp_handle_tid) != 0) {
+		/* The primary's exit message runs cleanup on the message thread. */
+		int ret = rte_thread_detach(mp_handle_tid);
+
+		if (ret != 0)
+			EAL_LOG(ERR, "failed to detach mp thread: %s", strerror(ret));
+	} else {
 		pthread_cancel((pthread_t)mp_handle_tid.opaque_id);
 		rte_thread_join(mp_handle_tid, NULL);
 	}
@@ -805,7 +823,7 @@ mp_send(struct rte_mp_msg *msg, const char *peer, int type)
 	struct dirent *ent;
 
 	if (!peer && (rte_eal_process_type() == RTE_PROC_SECONDARY))
-		peer = eal_mp_socket_path();
+		peer = mp_primary_path;
 
 	if (peer) {
 		if (send_msg(peer, msg, type) < 0)
@@ -1106,7 +1124,7 @@ rte_mp_request_sync(struct rte_mp_msg *req, struct rte_mp_reply *reply,
 	/* for secondary process, send request to the primary process only */
 	if (rte_eal_process_type() == RTE_PROC_SECONDARY) {
 		pthread_mutex_lock(&pending_requests.lock);
-		ret = mp_request_sync(eal_mp_socket_path(), req, reply, &end);
+		ret = mp_request_sync(mp_primary_path, req, reply, &end);
 		pthread_mutex_unlock(&pending_requests.lock);
 		goto end;
 	}
@@ -1244,7 +1262,7 @@ rte_mp_request_async(struct rte_mp_msg *req, const struct timespec *ts,
 
 	/* for secondary process, send request to the primary process only */
 	if (rte_eal_process_type() == RTE_PROC_SECONDARY) {
-		ret = mp_request_async(eal_mp_socket_path(), copy, param, ts);
+		ret = mp_request_async(mp_primary_path, copy, param, ts);
 
 		/* if we didn't send anything, put dummy request on the queue
 		 * and set a minimum-delay alarm so the callback fires immediately.

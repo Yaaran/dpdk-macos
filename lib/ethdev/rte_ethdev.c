@@ -1287,7 +1287,7 @@ eth_dev_get_overhead_len(uint32_t max_rx_pktlen, uint16_t max_mtu)
 /* rte_eth_dev_info_get() should be called prior to this function */
 static int
 eth_dev_validate_mtu(uint16_t port_id, struct rte_eth_dev_info *dev_info,
-		uint16_t mtu)
+		uint32_t mtu)
 {
 	uint32_t overhead_len;
 	uint32_t frame_size;

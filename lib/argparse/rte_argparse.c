@@ -598,7 +598,7 @@ parse_arg_corelist(const struct rte_argparse_arg *arg, const char *value)
 		errno = 0;
 		idx = strtol(value, &end, 10);
 		last = end;
-		if (errno || idx > UINT16_MAX) {
+		if (errno != 0 || idx >= CPU_SETSIZE) {
 			ARGPARSE_LOG(ERR, "argument %s contains a numerical value out of range!",
 				arg->name_long);
 			return -EINVAL;

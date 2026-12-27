@@ -15,11 +15,11 @@
 #include <string.h>
 #include <unistd.h>
 
-#ifndef RTE_EXEC_ENV_LINUX
+#if !defined(RTE_EXEC_ENV_LINUX) && !defined(RTE_EXEC_ENV_DARWIN)
 int
 test_mp_secondary(void)
 {
-	printf("Multiprocess support only present on Linux, skipping test\n");
+	printf("Multiprocess test unsupported on this platform\n");
 	return TEST_SKIPPED;
 }
 #else
@@ -57,6 +57,7 @@ test_mp_secondary(void)
 #include "process.h"
 
 #define launch_proc(ARGV) process_dup(ARGV, RTE_DIM(ARGV), __func__)
+#define PRIMARY_ZONE "test_mp_primary"
 
 /*
  * This function is called in the primary i.e. main test, to spawn off secondary
@@ -66,7 +67,9 @@ static int
 run_secondary_instances(void)
 {
 	int ret = 0;
-	char core_str[10];
+	const struct rte_memzone *mz;
+	char core_str[32];
+	char missing[64];
 	const char *prefix;
 
 	prefix = file_prefix_arg();
@@ -75,29 +78,33 @@ run_secondary_instances(void)
 
 	/* good case, using secondary */
 	const char *argv1[] = {
-			prgname, "-l", core_str, "--proc-type=secondary",
+			prgname, "--lcores", core_str, "--proc-type=secondary",
 			prefix
 	};
 	/* good case, using auto */
 	const char *argv2[] = {
-			prgname, "-l", core_str, "--proc-type=auto",
+			prgname, "--lcores", core_str, "--proc-type=auto",
 			prefix
 	};
 	/* bad case, using invalid type */
 	const char *argv3[] = {
-			prgname, "-l", core_str, "--proc-type=ERROR",
+			prgname, "--lcores", core_str, "--proc-type=ERROR",
 			prefix
 	};
-#ifdef RTE_EXEC_ENV_LINUX
-	/* bad case, using invalid file prefix */
+	/* bad case, no primary with this prefix */
 	const char *argv4[]  = {
-			prgname, "-l", core_str, "--proc-type=secondary",
-					"--file-prefix=ERROR"
+			prgname, "--lcores", core_str, "--proc-type=secondary",
+			missing
 	};
-#endif
 
-	snprintf(core_str, sizeof(core_str), "%u", rte_get_main_lcore());
+	TEST_ASSERT_SUCCESS(process_lcore_arg(rte_get_main_lcore(), core_str, sizeof(core_str)),
+			"No CPU for the main lcore");
+	snprintf(missing, sizeof(missing), "--file-prefix=test-missing-%d", (int)getpid());
+	TEST_ASSERT_NOT_EQUAL(strcmp(prefix, missing), 0, "Expected a different prefix");
 
+	mz = rte_memzone_reserve(PRIMARY_ZONE, sizeof(pid_t), SOCKET_ID_ANY, 0);
+	TEST_ASSERT_NOT_NULL(mz, "Cannot publish the primary process ID");
+	*(pid_t *)mz->addr = getpid();
 	ret |= launch_proc(argv1);
 	printf("### Testing rte_mp_disable() reject:\n");
 	if (rte_mp_disable()) {
@@ -108,93 +115,93 @@ run_secondary_instances(void)
 	}
 	ret |= launch_proc(argv2);
 
-	ret |= !(launch_proc(argv3));
-#ifdef RTE_EXEC_ENV_LINUX
-	ret |= !(launch_proc(argv4));
-#endif
+	int status = launch_proc(argv3);
 
-	return ret;
+	if (status < 0 || !WIFEXITED(status) || WEXITSTATUS(status) == 0)
+		ret = TEST_FAILED;
+	status = launch_proc(argv4);
+	if (status < 0 || !WIFEXITED(status) || WEXITSTATUS(status) == 0)
+		ret = TEST_FAILED;
+
+	if (rte_memzone_free(mz) != 0)
+		ret = TEST_FAILED;
+	return ret == 0 ? TEST_SUCCESS : TEST_FAILED;
 }
 
-/*
- * This function is run in the secondary instance to test that creation of
- * objects fails in a secondary
- */
+/* Each secondary must create its own objects and release their names for the next one. */
 static int
 run_object_creation_tests(void)
 {
-	const unsigned flags = 0;
 	const unsigned size = 1024;
-	const unsigned elt_size = 64;
-	const unsigned cache_size = 64;
-	const unsigned priv_data_size = 32;
+	const int socket_id = rte_socket_id();
+	const struct rte_memzone *mz;
+	struct rte_ring *ring;
+	struct rte_mempool *pool;
+	bool found;
 
-	printf("### Testing object creation - expect lots of mz reserve errors!\n");
+	mz = rte_memzone_reserve("test_mz", size, socket_id, 0);
+	TEST_ASSERT_NOT_NULL(mz, "Cannot reserve memzone: %s", rte_strerror(rte_errno));
+	found = rte_memzone_lookup("test_mz") == mz;
+	TEST_ASSERT_SUCCESS(rte_memzone_free(mz), "Cannot free memzone");
+	TEST_ASSERT(found, "Memzone lookup failed");
 
-	rte_errno = 0;
-	if ((rte_memzone_reserve("test_mz", size, rte_socket_id(),
-				 flags) == NULL) &&
-	    (rte_memzone_lookup("test_mz") == NULL)) {
-		printf("Error: unexpected return value from rte_memzone_reserve\n");
-		return -1;
-	}
-	printf("# Checked rte_memzone_reserve() OK\n");
+	ring = rte_ring_create("test_ring", size, socket_id, 0);
+	TEST_ASSERT_NOT_NULL(ring, "Cannot create ring: %s", rte_strerror(rte_errno));
+	found = rte_ring_lookup("test_ring") == ring;
+	rte_ring_free(ring);
+	TEST_ASSERT(found, "Ring lookup failed");
 
-	rte_errno = 0;
-	if ((rte_ring_create(
-		     "test_ring", size, rte_socket_id(), flags) == NULL) &&
-		    (rte_ring_lookup("test_ring") == NULL)){
-		printf("Error: unexpected return value from rte_ring_create()\n");
-		return -1;
-	}
-	printf("# Checked rte_ring_create() OK\n");
-
-	rte_errno = 0;
-	if ((rte_mempool_create("test_mp", size, elt_size, cache_size,
-				priv_data_size, NULL, NULL, NULL, NULL,
-				rte_socket_id(), flags) == NULL) &&
-	     (rte_mempool_lookup("test_mp") == NULL)){
-		printf("Error: unexpected return value from rte_mempool_create()\n");
-		return -1;
-	}
-	printf("# Checked rte_mempool_create() OK\n");
+	pool = rte_mempool_create("test_mp", size, 64, 64, 32, NULL, NULL, NULL, NULL,
+			socket_id, 0);
+	TEST_ASSERT_NOT_NULL(pool, "Cannot create mempool: %s", rte_strerror(rte_errno));
+	found = rte_mempool_lookup("test_mp") == pool;
+	rte_mempool_free(pool);
+	TEST_ASSERT(found, "Mempool lookup failed");
 
 #ifdef RTE_LIB_HASH
-	const struct rte_hash_parameters hash_params = { .name = "test_mp_hash" };
-	rte_errno=0;
-	if ((rte_hash_create(&hash_params) != NULL) &&
-	    (rte_hash_find_existing(hash_params.name) == NULL)){
-		printf("Error: unexpected return value from rte_hash_create()\n");
-		return -1;
-	}
-	printf("# Checked rte_hash_create() OK\n");
+	const struct rte_hash_parameters hash_params = {
+		.name = "test_mp_hash",
+		.entries = size,
+		.key_len = sizeof(uint32_t),
+		.socket_id = socket_id,
+	};
+	const struct rte_fbk_hash_params fbk_params = {
+		.name = "test_fbk_mp_hash",
+		.entries = size,
+		.entries_per_bucket = 4,
+		.socket_id = socket_id,
+	};
+	struct rte_hash *hash;
+	struct rte_fbk_hash_table *fbk;
 
-	const struct rte_fbk_hash_params fbk_params = { .name = "test_fbk_mp_hash" };
-	rte_errno=0;
-	if ((rte_fbk_hash_create(&fbk_params) != NULL) &&
-	    (rte_fbk_hash_find_existing(fbk_params.name) == NULL)){
-		printf("Error: unexpected return value from rte_fbk_hash_create()\n");
-		return -1;
-	}
-	printf("# Checked rte_fbk_hash_create() OK\n");
+	hash = rte_hash_create(&hash_params);
+	TEST_ASSERT_NOT_NULL(hash, "Cannot create hash table: %s", rte_strerror(rte_errno));
+	found = rte_hash_find_existing(hash_params.name) == hash;
+	rte_hash_free(hash);
+	TEST_ASSERT(found, "Hash table lookup failed");
+
+	fbk = rte_fbk_hash_create(&fbk_params);
+	TEST_ASSERT_NOT_NULL(fbk, "Cannot create FBK hash table: %s", rte_strerror(rte_errno));
+	found = rte_fbk_hash_find_existing(fbk_params.name) == fbk;
+	rte_fbk_hash_free(fbk);
+	TEST_ASSERT(found, "FBK hash table lookup failed");
 #endif
 
 #ifdef RTE_LIB_LPM
-	rte_errno=0;
-	struct rte_lpm_config config;
+	const struct rte_lpm_config config = {
+		.max_rules = size,
+		.number_tbl8s = 256,
+	};
+	struct rte_lpm *lpm;
 
-	config.max_rules = rte_socket_id();
-	config.number_tbl8s = 256;
-	config.flags = 0;
-	if ((rte_lpm_create("test_lpm", size, &config) != NULL) &&
-	    (rte_lpm_find_existing("test_lpm") == NULL)){
-		printf("Error: unexpected return value from rte_lpm_create()\n");
-		return -1;
-	}
-	printf("# Checked rte_lpm_create() OK\n");
+	lpm = rte_lpm_create("test_lpm", socket_id, &config);
+	TEST_ASSERT_NOT_NULL(lpm, "Cannot create LPM table: %s", rte_strerror(rte_errno));
+	found = rte_lpm_find_existing("test_lpm") == lpm;
+	rte_lpm_free(lpm);
+	TEST_ASSERT(found, "LPM table lookup failed");
 #endif
 
-	return 0;
+	return TEST_SUCCESS;
 }
 
 /* if called in a primary process, just spawns off a secondary process to
@@ -205,15 +212,24 @@ run_object_creation_tests(void)
 int
 test_mp_secondary(void)
 {
+	const struct rte_memzone *mz;
+	int ret;
+
 	if (rte_eal_process_type() == RTE_PROC_PRIMARY) {
+		TEST_ASSERT_NULL(getenv(RECURSIVE_ENV_VAR), "Child started as another primary");
+		ret = check_mp_support();
+		if (ret != TEST_SUCCESS)
+			return ret;
 		return run_secondary_instances();
 	}
 
 	printf("IN SECONDARY PROCESS\n");
-
+	mz = rte_memzone_lookup(PRIMARY_ZONE);
+	TEST_ASSERT_NOT_NULL(mz, "Cannot find the primary process ID");
+	TEST_ASSERT_EQUAL(*(const pid_t *)mz->addr, getppid(), "Mapped another primary's memory");
 	return run_object_creation_tests();
 }
 
-#endif /* !RTE_EXEC_ENV_WINDOWS */
+#endif
 
 REGISTER_FAST_TEST(multiprocess_autotest, NOHUGE_SKIP, ASAN_SKIP, test_mp_secondary);

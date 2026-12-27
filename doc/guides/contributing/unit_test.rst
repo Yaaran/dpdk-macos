@@ -109,10 +109,11 @@ The unit test app can accept test suite names via command line arguments::
 The primary benefit here is specifying multiple test names,
 which is not possible with the ``DPDK_TEST`` environment variable.
 
-Additionally, you can specify additional test parameters
-via the ``DPDK_TEST_PARAMS`` argument,
-in case some tests need additional configuration.
-This is not currently used in the Meson test suites.
+``DPDK_TEST_PARAMS`` accepts up to 32 whitespace-separated EAL arguments.
+They follow the command-line EAL options and precede the ``--`` separator.
+For example, ``DPDK_TEST_PARAMS="-l 0,1" dpdk-test -- version_autotest``
+selects two lcores for the test application.
+Recursive test processes use the options supplied by the parent test.
 
 
 Running test cases via Meson
@@ -188,10 +189,15 @@ There are two important functions for interacting with the test harness:
       Examples: ``REGISTER_DRIVER_TEST``, or ``REGISTER_PERF_TEST``.
       **NOTE:** The ``REGISTER_FAST_TEST`` macro is slightly different,
       in that it takes two additional parameters before the function name:
-      the hugepage requirement (``NOHUGE_OK`` if the test can run without hugepages,
-      or ``NOHUGE_SKIP`` if hugepages are required),
+      compatibility with the EAL ``--no-huge`` option
+      (``NOHUGE_OK`` if the test can run with it, ``NOHUGE_SKIP`` otherwise),
       and Address Sanitizer compatibility (``ASAN_OK`` if the test can run with ASan enabled,
       or ``ASAN_SKIP`` if it cannot).
+
+      On macOS, EAL uses POSIX shared memory for the dynamic heap by default.
+      Meson runs ``NOHUGE_SKIP`` tests in this mode with PCI disabled
+      and a separate file prefix for each test.
+      Passing ``--no-huge`` would disable heap growth and secondary process attachment.
 
    ``unit_test_suite_runner(struct unit_test_suite *)``
       Returns a runner for a full test suite object,

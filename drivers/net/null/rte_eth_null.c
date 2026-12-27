@@ -173,6 +173,7 @@ eth_null_copy_tx(void *q, struct rte_mbuf **bufs, uint16_t nb_bufs)
 		bytes += m->pkt_len;
 	}
 
+	rte_pktmbuf_free_bulk(bufs, nb_bufs);
 	rte_atomic_fetch_add_explicit(&h->tx_pkts, nb_bufs, rte_memory_order_relaxed);
 	rte_atomic_fetch_add_explicit(&h->tx_bytes, bytes, rte_memory_order_relaxed);
 	return nb_bufs;
@@ -227,7 +228,7 @@ eth_rx_queue_setup(struct rte_eth_dev *dev, uint16_t rx_queue_id,
 		const struct rte_eth_rxconf *rx_conf __rte_unused,
 		struct rte_mempool *mb_pool)
 {
-	struct rte_mbuf *dummy_packet;
+	void *dummy_packet = NULL;
 	struct pmd_internals *internals;
 	unsigned int packet_size;
 
@@ -240,17 +241,20 @@ eth_rx_queue_setup(struct rte_eth_dev *dev, uint16_t rx_queue_id,
 		return -ENODEV;
 
 	packet_size = internals->packet_size;
+	if (internals->no_rx == 0 &&
+			(uint64_t)packet_size + RTE_PKTMBUF_HEADROOM >
+				rte_pktmbuf_data_room_size(mb_pool))
+		return -EINVAL;
+	if (internals->packet_copy != 0) {
+		dummy_packet = rte_zmalloc_socket(NULL, packet_size, 0, dev->data->numa_node);
+		if (dummy_packet == NULL)
+			return -ENOMEM;
+	}
 
 	internals->rx_null_queues[rx_queue_id].mb_pool = mb_pool;
-	dev->data->rx_queues[rx_queue_id] =
-		&internals->rx_null_queues[rx_queue_id];
-	dummy_packet = rte_zmalloc_socket(NULL,
-			packet_size, 0, dev->data->numa_node);
-	if (dummy_packet == NULL)
-		return -ENOMEM;
-
 	internals->rx_null_queues[rx_queue_id].internals = internals;
 	internals->rx_null_queues[rx_queue_id].dummy_packet = dummy_packet;
+	dev->data->rx_queues[rx_queue_id] = &internals->rx_null_queues[rx_queue_id];
 
 	return 0;
 }
@@ -261,9 +265,8 @@ eth_tx_queue_setup(struct rte_eth_dev *dev, uint16_t tx_queue_id,
 		unsigned int socket_id __rte_unused,
 		const struct rte_eth_txconf *tx_conf __rte_unused)
 {
-	struct rte_mbuf *dummy_packet;
+	void *dummy_packet = NULL;
 	struct pmd_internals *internals;
-	unsigned int packet_size;
 
 	if (dev == NULL)
 		return -EINVAL;
@@ -273,17 +276,16 @@ eth_tx_queue_setup(struct rte_eth_dev *dev, uint16_t tx_queue_id,
 	if (tx_queue_id >= dev->data->nb_tx_queues)
 		return -ENODEV;
 
-	packet_size = internals->packet_size;
-
-	dev->data->tx_queues[tx_queue_id] =
-		&internals->tx_null_queues[tx_queue_id];
-	dummy_packet = rte_zmalloc_socket(NULL,
-			packet_size, 0, dev->data->numa_node);
-	if (dummy_packet == NULL)
-		return -ENOMEM;
+	if (internals->packet_copy != 0) {
+		dummy_packet = rte_zmalloc_socket(NULL, internals->packet_size, 0,
+				dev->data->numa_node);
+		if (dummy_packet == NULL)
+			return -ENOMEM;
+	}
 
 	internals->tx_null_queues[tx_queue_id].internals = internals;
 	internals->tx_null_queues[tx_queue_id].dummy_packet = dummy_packet;
+	dev->data->tx_queues[tx_queue_id] = &internals->tx_null_queues[tx_queue_id];
 
 	return 0;
 }
@@ -381,23 +383,21 @@ eth_stats_reset(struct rte_eth_dev *dev)
 static void
 eth_rx_queue_release(struct rte_eth_dev *dev, uint16_t qid)
 {
-	struct null_queue *nq = dev->data->rx_queues[qid];
-
-	if (nq == NULL)
-		return;
+	struct pmd_internals *internals = dev->data->dev_private;
+	struct null_queue *nq = &internals->rx_null_queues[qid];
 
 	rte_free(nq->dummy_packet);
+	nq->dummy_packet = NULL;
 }
 
 static void
 eth_tx_queue_release(struct rte_eth_dev *dev, uint16_t qid)
 {
-	struct null_queue *nq = dev->data->tx_queues[qid];
-
-	if (nq == NULL)
-		return;
+	struct pmd_internals *internals = dev->data->dev_private;
+	struct null_queue *nq = &internals->tx_null_queues[qid];
 
 	rte_free(nq->dummy_packet);
+	nq->dummy_packet = NULL;
 }
 
 static int
@@ -499,11 +499,18 @@ eth_mac_address_set(__rte_unused struct rte_eth_dev *dev,
 static int
 eth_dev_close(struct rte_eth_dev *dev)
 {
+	uint16_t i;
+
 	PMD_LOG(INFO, "Closing null ethdev on NUMA socket %u",
 			rte_socket_id());
 
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
 		return 0;
+
+	for (i = 0; i < dev->data->nb_rx_queues; i++)
+		eth_rx_queue_release(dev, i);
+	for (i = 0; i < dev->data->nb_tx_queues; i++)
+		eth_tx_queue_release(dev, i);
 
 	/* mac_addrs must not be freed alone because part of dev_private */
 	dev->data->mac_addrs = NULL;
@@ -732,6 +739,7 @@ rte_pmd_null_probe(struct rte_vdev_device *dev)
 				"Both %s and %s arguments at the same time not supported",
 				ETH_NULL_PACKET_COPY_ARG,
 				ETH_NULL_PACKET_NO_RX_ARG);
+			ret = -EINVAL;
 			goto free_kvlist;
 		}
 	}

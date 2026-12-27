@@ -4,7 +4,12 @@
 
 # Do some basic checks in MAINTAINERS file
 
-cd $(dirname $0)/..
+script=$(readlink -f "$0") || exit 1
+cd "$(dirname "$script")/.." || exit 1
+if [ ! -r MAINTAINERS ]; then
+	echo "Cannot read MAINTAINERS in $PWD" >&2
+	exit 1
+fi
 
 # speed up by ignoring Unicode details
 export LC_ALL=C

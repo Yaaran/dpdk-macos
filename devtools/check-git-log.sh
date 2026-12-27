@@ -9,7 +9,7 @@
 
 print_usage () {
 	cat <<- END_OF_HELP
-	usage: $(basename $0) [-h] [-nX|-r range]
+	usage: $(basename "$0") [-h] [-nX|-r range]
 
 	Check commit log formatting.
 	The git commits to be checked can be specified as a "git log" option,
@@ -20,7 +20,7 @@ print_usage () {
 	END_OF_HELP
 }
 
-selfdir=$(dirname $(readlink -f $0))
+selfdir=$(dirname "$(readlink -f "$0")")
 # The script caters for two formats, the new preferred format, and the old
 # format to ensure backward compatibility.
 # The new format is aligned with the format of the checkpatches script,
@@ -51,7 +51,7 @@ commits=$(git log --format='%h' --reverse $range)
 headlines=$(git log --format='%s' --reverse $range)
 bodylines=$(git log --format='%b' --reverse $range)
 fixes=$(git log --format='%h %s' --reverse $range | grep -i ': *fix' | cut -d' ' -f1)
-stablefixes=$($selfdir/git-log-fixes.sh $range | sed '/(N\/A)$/d'  | cut -d' ' -f2)
+stablefixes=$("$selfdir/git-log-fixes.sh" $range | sed '/(N\/A)$/d'  | cut -d' ' -f2)
 tags=$(git log --format='%b' --reverse $range | grep -i -e 'by *:' -e 'fix.*:')
 bytag='\(Reported\|Suggested\|Signed-off\|Acked\|Reviewed\|Tested\)-by:'
 reltag='Coverity issue:\|Bugzilla ID:\|Fixes:\|Cc:'
@@ -127,7 +127,7 @@ bad=$(echo "$headlines" | grep --color=always \
 IFS='
 '
 words="$selfdir/words-case.txt"
-for word in $(cat $words); do
+for word in $(cat "$words"); do
 	bad=$(echo "$headlines" | grep -iw $word | grep -vw $word)
 	if [ "$word" = "Tx" ]; then
 		bad=$(echo $bad | grep -v 'OCTEON TX')
@@ -275,9 +275,9 @@ names=$(git log --format='From: %an <%ae>%n%b' --reverse $range |
 	sort -u)
 bad=$(for contributor in $names ; do
 	contributor=$(echo $contributor | sed 's,(,\\(,')
-	! grep -qE "^$contributor($| <)" $selfdir/../.mailmap || continue
+	! grep -qE "^$contributor($| <)" "$selfdir/../.mailmap" || continue
 	name=${contributor%% <*}
-	if grep -q "^$name <" $selfdir/../.mailmap ; then
+	if grep -q "^$name <" "$selfdir/../.mailmap" ; then
 		printf "\t$contributor is not the primary email address\n"
 	else
 		printf "\t$contributor is unknown in .mailmap\n"

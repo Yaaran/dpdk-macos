@@ -2,222 +2,256 @@
  * Copyright(c) 2018 Intel Corporation
  */
 
-#define ALLOW_INTERNAL_API
-
-#include <stdio.h>
-#include <unistd.h>
+#include <stdbool.h>
 #include <stdint.h>
-#include <limits.h>
+#include <string.h>
 
-#include <ethdev_driver.h>
+#include <rte_bus_vdev.h>
+#include <rte_cycles.h>
+#include <rte_eal.h>
+#include <rte_eth_ring.h>
+#include <rte_ethdev.h>
+#include <rte_lcore.h>
+#include <rte_mbuf.h>
+#include <rte_memzone.h>
 #include <rte_pdump.h>
-#include "rte_eal.h"
-#include "rte_lcore.h"
-#include "rte_mempool.h"
-#include "rte_ring.h"
+#include <rte_ring.h>
+#include <rte_stdatomic.h>
+#include <rte_thread.h>
 
+#include "process.h"
 #include "sample_packet_forward.h"
 #include "test.h"
-#include "process.h"
-#include "test_pdump.h"
 
-#define launch_p(ARGV) process_dup(ARGV, RTE_DIM(ARGV), __func__)
+#define PDUMP_ZONE "test_pdump"
+#define PDUMP_RING "pdump_loop"
+#define PDUMP_DEVICE "net_ring_" PDUMP_RING
+#define FRAME_SIZE (RTE_ETHER_MIN_LEN - RTE_ETHER_CRC_LEN)
 
-struct rte_ring *ring_server;
-uint16_t portid;
-uint16_t flag_for_send_pkts = 1;
+struct pdump_test {
+	RTE_ATOMIC(bool) send;
+	RTE_ATOMIC(bool) stop;
+	struct rte_mempool *pool;
+	struct rte_ring *loop;
+	struct rte_ring *capture;
+	uint16_t port;
+};
 
-int
-test_pdump_init(void)
+static int
+forward_packet(struct pdump_test *test, uint8_t value)
 {
-	int ret = 0;
+	struct rte_mbuf *pkt = rte_pktmbuf_alloc(test->pool);
+	void *data;
 
-	ret = rte_pdump_init();
-	if (ret < 0) {
-		printf("rte_pdump_init failed\n");
-		return -1;
+	if (pkt == NULL)
+		return TEST_FAILED;
+	data = rte_pktmbuf_append(pkt, FRAME_SIZE);
+	if (data == NULL) {
+		rte_pktmbuf_free(pkt);
+		return TEST_FAILED;
 	}
-	ret = test_ring_setup(&ring_server, &portid);
-	if (ret < 0) {
-		printf("test_ring_setup failed\n");
-		return -1;
+	memset(data, value, FRAME_SIZE);
+	if (rte_eth_tx_burst(test->port, 0, &pkt, 1) != 1) {
+		rte_pktmbuf_free(pkt);
+		return TEST_FAILED;
 	}
-	printf("pdump_init success\n");
-	return ret;
+	/* Change the payload on the virtual wire to distinguish RX from TX. */
+	if (rte_ring_dequeue(test->loop, (void **)&pkt) != 0)
+		return TEST_FAILED;
+	memset(rte_pktmbuf_mtod(pkt, void *), value + 2, FRAME_SIZE);
+	if (rte_ring_enqueue(test->loop, pkt) != 0) {
+		rte_pktmbuf_free(pkt);
+		return TEST_FAILED;
+	}
+	if (rte_eth_rx_burst(test->port, 0, &pkt, 1) != 1)
+		return TEST_FAILED;
+	rte_pktmbuf_free(pkt);
+	return TEST_SUCCESS;
 }
 
-int
-run_pdump_client_tests(void)
+static uint32_t
+send_pkts(void *arg)
 {
-	int flags = RTE_PDUMP_FLAG_TX, ret = 0, itr;
-	char deviceid[] = "net_ring_net_ringa";
-	struct rte_ring *ring_client;
-	struct rte_mempool *mp = NULL;
-	struct rte_eth_dev *eth_dev = NULL;
-	char poolname[] = "mbuf_pool_client";
+	struct pdump_test *test = arg;
 
-	ret = test_get_mempool(&mp, poolname);
-	if (ret < 0)
-		return -1;
-	mp->flags = 0x0000;
-	ring_client = rte_ring_create("SR0", RING_SIZE, rte_socket_id(), 0);
-	if (ring_client == NULL) {
-		printf("rte_ring_create SR0 failed");
-		return -1;
+	while (!rte_atomic_load_explicit(&test->stop, rte_memory_order_relaxed)) {
+		if (!rte_atomic_load_explicit(&test->send, rte_memory_order_acquire)) {
+			rte_delay_us_sleep(100);
+			continue;
+		}
+		if (forward_packet(test, 1) != TEST_SUCCESS)
+			return 1;
+		rte_atomic_store_explicit(&test->send, false, rte_memory_order_release);
 	}
-
-	eth_dev = rte_eth_dev_attach_secondary(deviceid);
-	if (!eth_dev) {
-		printf("Failed to probe %s", deviceid);
-		return -1;
-	}
-	rte_eth_dev_probing_finish(eth_dev);
-
-	printf("\n***** flags = RTE_PDUMP_FLAG_TX *****\n");
-
-	for (itr = 0; itr < NUM_ITR; itr++) {
-		ret = rte_pdump_enable(portid, QUEUE_ID, flags, ring_client,
-				       mp, NULL);
-		if (ret < 0) {
-			printf("rte_pdump_enable failed\n");
-			return -1;
-		}
-		printf("pdump_enable success\n");
-
-		ret = rte_pdump_disable(portid, QUEUE_ID, flags);
-		if (ret < 0) {
-			printf("rte_pdump_disable failed\n");
-			return -1;
-		}
-		printf("pdump_disable success\n");
-
-		ret = rte_pdump_enable_by_deviceid(deviceid, QUEUE_ID, flags,
-						   ring_client, mp, NULL);
-		if (ret < 0) {
-			printf("rte_pdump_enable_by_deviceid failed\n");
-			return -1;
-		}
-		printf("pdump_enable_by_deviceid success\n");
-
-		ret = rte_pdump_disable_by_deviceid(deviceid, QUEUE_ID, flags);
-		if (ret < 0) {
-			printf("rte_pdump_disable_by_deviceid failed\n");
-			return -1;
-		}
-		printf("pdump_disable_by_deviceid success\n");
-
-		if (itr == 0) {
-			flags = RTE_PDUMP_FLAG_RX;
-			printf("\n***** flags = RTE_PDUMP_FLAG_RX *****\n");
-		} else if (itr == 1) {
-			flags = RTE_PDUMP_FLAG_RXTX;
-			printf("\n***** flags = RTE_PDUMP_FLAG_RXTX *****\n");
-		}
-	}
-	if (ring_client != NULL)
-		test_ring_free(ring_client);
-	if (mp != NULL)
-		test_mp_free(mp);
-
-	return ret;
-}
-
-int
-test_pdump_uninit(void)
-{
-	int ret = 0;
-
-	ret = rte_pdump_uninit();
-	if (ret < 0) {
-		printf("rte_pdump_uninit failed\n");
-		return -1;
-	}
-	if (ring_server != NULL)
-		test_ring_free(ring_server);
-	printf("pdump_uninit success\n");
-	test_vdev_uninit("net_ring_net_ringa");
-	return ret;
-}
-
-uint32_t
-send_pkts(void *empty __rte_unused)
-{
-	int ret = 0;
-	struct rte_mbuf *pbuf[NUM_PACKETS] = { };
-	struct rte_mempool *mp;
-	char poolname[] = "mbuf_pool_server";
-
-	ret = test_get_mbuf_from_pool(&mp, pbuf, poolname);
-	if (ret < 0)
-		printf("get_mbuf_from_pool failed\n");
-
-	ret = test_dev_start(portid, mp);
-	if (ret < 0)
-		printf("test_dev_start(%hu, %p) failed, error code: %d\n",
-			portid, mp, ret);
-
-	while (ret >= 0 && flag_for_send_pkts) {
-		ret = test_packet_forward(pbuf, portid, QUEUE_ID);
-		if (ret < 0)
-			printf("send pkts Failed\n");
-	};
-
-	rte_eth_dev_stop(portid);
-	test_put_mbuf_to_pool(mp, pbuf);
 	return 0;
 }
 
-/*
- * This function is called in the primary i.e. main test, to spawn off secondary
- * processes to run actual mp tests. Uses fork() and exec pair
+/* Serialize the two producers on the same queue. Only change capture
+ * callbacks between bursts, when both datapaths are idle.
  */
-
-int
-run_pdump_server_tests(void)
+static int
+check_capture(struct pdump_test *test, uint32_t flags)
 {
-	int ret = 0;
-	char core_str[10];
-	const char *prefix;
+	unsigned int copies = flags == RTE_PDUMP_FLAG_RXTX ? 2 : (flags != 0);
+	uint64_t start = rte_get_timer_cycles();
+	struct rte_mbuf *pkt;
+	uint8_t expected[FRAME_SIZE];
 
-	prefix = file_prefix_arg();
-	if (prefix == NULL)
-		return -1;
+	rte_atomic_store_explicit(&test->send, true, rte_memory_order_release);
+	while (rte_atomic_load_explicit(&test->send, rte_memory_order_acquire)) {
+		TEST_ASSERT(rte_get_timer_cycles() - start < rte_get_timer_hz() * 2,
+				"Primary forwarding timed out");
+		rte_delay_us_sleep(100);
+	}
+	TEST_ASSERT_SUCCESS(forward_packet(test, 2), "Secondary forwarding failed");
+	TEST_ASSERT_EQUAL(rte_ring_count(test->capture), copies * 2, "Wrong capture count");
+	for (unsigned int i = 0; i < copies * 2; i++) {
+		bool rx = flags == RTE_PDUMP_FLAG_RX || (copies == 2 && i % 2 != 0);
+		bool valid;
 
-	/* good case, using secondary */
-	const char *const argv1[] = {
-		prgname, "-l", core_str, "--proc-type=secondary",
-		prefix
-	};
-
-	snprintf(core_str, sizeof(core_str), "%u", rte_get_main_lcore());
-
-	ret = test_pdump_init();
-	ret |= launch_p(argv1);
-	ret |= test_pdump_uninit();
-	return ret;
-}
-
-int
-test_pdump(void)
-{
-	int ret = 0;
-
-	if (RTE_EXEC_ENV_IS_FREEBSD)
-		return TEST_SKIPPED;
-
-	if (rte_eal_process_type() == RTE_PROC_PRIMARY) {
-		printf("IN PRIMARY PROCESS\n");
-		ret = run_pdump_server_tests();
-		if (ret < 0)
-			return TEST_FAILED;
-	} else if (rte_eal_process_type() == RTE_PROC_SECONDARY) {
-		printf("IN SECONDARY PROCESS\n");
-		sleep(5);
-		ret = run_pdump_client_tests();
-		if (ret < 0)
-			return TEST_FAILED;
+		TEST_ASSERT_SUCCESS(rte_ring_dequeue(test->capture, (void **)&pkt),
+				"Missing captured packet");
+		memset(expected, (i < copies ? 1 : 2) + (rx ? 2 : 0), sizeof(expected));
+		valid = rte_pktmbuf_data_len(pkt) == sizeof(expected) &&
+				rte_pktmbuf_pkt_len(pkt) == sizeof(expected) &&
+				memcmp(rte_pktmbuf_mtod(pkt, void *), expected, FRAME_SIZE) == 0;
+		rte_pktmbuf_free(pkt);
+		TEST_ASSERT(valid, "Unexpected packet contents");
 	}
 	return TEST_SUCCESS;
 }
 
-REGISTER_FAST_TEST(pdump_autotest, NOHUGE_OK, ASAN_SKIP, test_pdump);
+static int
+test_capture(struct pdump_test *test, uint32_t flags, bool by_name)
+{
+	char name[] = PDUMP_DEVICE;
+	unsigned int copies = flags == RTE_PDUMP_FLAG_RXTX ? 2 : 1;
+	int ret, disable;
+
+	if (by_name)
+		ret = rte_pdump_enable_by_deviceid(name, 0, flags, test->capture, test->pool, NULL);
+	else
+		ret = rte_pdump_enable(test->port, 0, flags, test->capture, test->pool, NULL);
+	TEST_ASSERT_SUCCESS(ret, "Cannot enable pdump");
+	ret = check_capture(test, flags);
+	if (by_name)
+		disable = rte_pdump_disable_by_deviceid(name, 0, flags);
+	else
+		disable = rte_pdump_disable(test->port, 0, flags);
+	TEST_ASSERT_SUCCESS(disable, "Cannot disable pdump");
+	TEST_ASSERT_SUCCESS(ret, "Capture failed");
+	TEST_ASSERT_SUCCESS(check_capture(test, 0), "Capture still active");
+	printf("pdump flags=%u by %s: captured %u packets\n", flags,
+			by_name ? "device name" : "port ID", copies * 2);
+	return TEST_SUCCESS;
+}
+
+int
+test_pdump_secondary(void)
+{
+	static const uint32_t flags[] = {
+		RTE_PDUMP_FLAG_TX, RTE_PDUMP_FLAG_RX, RTE_PDUMP_FLAG_RXTX,
+	};
+	const struct rte_memzone *mz = rte_memzone_lookup(PDUMP_ZONE);
+	struct pdump_test *test;
+	uint16_t port;
+	int ret = TEST_SUCCESS;
+
+	TEST_ASSERT_EQUAL(rte_eal_process_type(), RTE_PROC_SECONDARY, "Expected a secondary");
+	TEST_ASSERT_NOT_NULL(mz, "Missing primary configuration");
+	test = mz->addr;
+	TEST_ASSERT_SUCCESS(rte_eth_dev_get_port_by_name(PDUMP_DEVICE, &port), "No ring device");
+	TEST_ASSERT_EQUAL(port, test->port, "Wrong port");
+	/* The primary forwards callback requests to every secondary. */
+	TEST_ASSERT_SUCCESS(rte_pdump_init(), "Cannot initialize secondary pdump");
+	for (unsigned int i = 0; i < RTE_DIM(flags); i++) {
+		if (test_capture(test, flags[i], false) != 0 ||
+				test_capture(test, flags[i], true) != 0) {
+			ret = TEST_FAILED;
+			break;
+		}
+	}
+	if (rte_pdump_uninit() != 0)
+		ret = TEST_FAILED;
+	return ret;
+}
+
+static void
+drain_ring(struct rte_ring *ring)
+{
+	struct rte_mbuf *pkt;
+
+	if (ring == NULL)
+		return;
+	while (rte_ring_dequeue(ring, (void **)&pkt) == 0)
+		rte_pktmbuf_free(pkt);
+	rte_ring_free(ring);
+}
+
+static int
+test_pdump(void)
+{
+	char core[32];
+	const char *const argv[] = {
+		prgname, "--lcores", core, "--proc-type=secondary", file_prefix_arg(),
+	};
+	const struct rte_memzone *mz;
+	struct pdump_test *test;
+	rte_thread_t thread;
+	uint32_t result;
+	int port, ret;
+
+	if (RTE_EXEC_ENV_IS_FREEBSD || rte_eal_process_type() != RTE_PROC_PRIMARY)
+		return TEST_SKIPPED;
+	ret = check_mp_support();
+	if (ret != TEST_SUCCESS)
+		return ret;
+	TEST_ASSERT_SUCCESS(process_lcore_arg(rte_get_main_lcore(), core, sizeof(core)),
+			"No CPU assigned to the main lcore");
+	mz = rte_memzone_reserve(PDUMP_ZONE, sizeof(*test), SOCKET_ID_ANY, 0);
+	TEST_ASSERT_NOT_NULL(mz, "Cannot allocate pdump test configuration");
+	test = mz->addr;
+	memset(test, 0, sizeof(*test));
+	ret = TEST_FAILED;
+	test->loop = rte_ring_create(PDUMP_RING, RING_SIZE, rte_socket_id(), 0);
+	test->capture = rte_ring_create("pdump_capture", RING_SIZE, rte_socket_id(), 0);
+	test->pool = rte_pktmbuf_pool_create("pdump_pool", NB_MBUF, 0, 0,
+			RTE_MBUF_DEFAULT_BUF_SIZE, rte_socket_id());
+	if (test->loop == NULL || test->capture == NULL || test->pool == NULL)
+		goto free_resources;
+	port = rte_eth_from_ring(test->loop);
+	if (port < 0)
+		goto free_resources;
+	test->port = port;
+	if (test_dev_start(port, test->pool) != 0)
+		goto remove_port;
+	if (rte_pdump_init() != 0)
+		goto stop_port;
+	if (rte_thread_create(&thread, NULL, send_pkts, test) == 0) {
+		int status = process_dup(argv, RTE_DIM(argv), "test_pdump_secondary");
+
+		rte_atomic_store_explicit(&test->stop, true, rte_memory_order_relaxed);
+		TEST_ASSERT_SUCCESS(rte_thread_join(thread, &result), "Cannot join sender");
+		if (result == 0 && status == 0)
+			ret = TEST_SUCCESS;
+	}
+	if (rte_pdump_uninit() != 0)
+		ret = TEST_FAILED;
+stop_port:
+	if (rte_eth_dev_stop(port) != 0)
+		ret = TEST_FAILED;
+remove_port:
+	if (rte_vdev_uninit(PDUMP_DEVICE) != 0)
+		ret = TEST_FAILED;
+free_resources:
+	drain_ring(test->loop);
+	drain_ring(test->capture);
+	if (test->pool != NULL && rte_mempool_in_use_count(test->pool) != 0)
+		ret = TEST_FAILED;
+	rte_mempool_free(test->pool);
+	if (rte_memzone_free(mz) != 0)
+		ret = TEST_FAILED;
+	return ret;
+}
+
+REGISTER_FAST_TEST(pdump_autotest, NOHUGE_SKIP, ASAN_SKIP, test_pdump);

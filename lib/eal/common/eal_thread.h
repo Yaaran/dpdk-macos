@@ -51,10 +51,16 @@ int
 eal_thread_dump_current_affinity(char *str, unsigned int size);
 
 /**
+ * Finish any pending launch cancellation before checking the worker state.
+ * Called by the main lcore. Returns 0 if idle, -EBUSY if running a job,
+ * or -EPIPE if the previous acknowledgment could not be read.
+ */
+int
+eal_thread_check_worker(unsigned int worker_id);
+
+/**
  * Called by the main thread to wake up a worker in 'WAIT' state.
- * This function blocks until the worker acknowledge it started processing a
- * new command.
- * This function is private to EAL.
+ * A successful send must be paired with eal_thread_wait_ack().
  *
  * @param worker_id
  *   The lcore_id of a worker thread.
@@ -62,7 +68,11 @@ eal_thread_dump_current_affinity(char *str, unsigned int size);
  *   0 on success, negative errno on error
  */
 int
-eal_thread_wake_worker(unsigned int worker_id);
+eal_thread_send_command(unsigned int worker_id);
+
+/** Wait for the worker to acknowledge a command, returning -EPIPE on error. */
+int
+eal_thread_wait_ack(unsigned int worker_id);
 
 /**
  * Called by a worker thread to sleep after entering 'WAIT' state.

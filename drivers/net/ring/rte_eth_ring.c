@@ -282,8 +282,7 @@ static int
 eth_dev_close(struct rte_eth_dev *dev)
 {
 	struct pmd_internals *internals = NULL;
-	struct ring_queue *r = NULL;
-	uint16_t i;
+	unsigned int i;
 	int ret;
 
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
@@ -294,13 +293,12 @@ eth_dev_close(struct rte_eth_dev *dev)
 	internals = dev->data->dev_private;
 	if (internals->action == DEV_CREATE) {
 		/*
-		 * it is only necessary to delete the rings in rx_queues because
-		 * they are the same used in tx_queues
+		 * Created rings are shared by Rx and Tx. The configured queue
+		 * count can be smaller than the number created, and ethdev
+		 * clears queue pointers on release, even before close.
 		 */
-		for (i = 0; i < dev->data->nb_rx_queues; i++) {
-			r = dev->data->rx_queues[i];
-			rte_ring_free(r->rng);
-		}
+		for (i = 0; i < internals->max_rx_queues; i++)
+			rte_ring_free(internals->rx_ring_queues[i].rng);
 	}
 
 	/* mac_addrs must not be freed alone because part of dev_private */
@@ -535,6 +533,7 @@ eth_dev_ring_create(const char *name,
 	struct rte_ring *rxtx[RTE_PMD_RING_MAX_RX_RINGS];
 	unsigned int i;
 	char rng_name[RTE_RING_NAMESIZE];
+	int saved_errno;
 	unsigned int num_rings = RTE_MIN(RTE_PMD_RING_MAX_RX_RINGS,
 			RTE_PMD_RING_MAX_TX_RINGS);
 
@@ -545,7 +544,7 @@ eth_dev_ring_create(const char *name,
 			      "ETH_RXTX%u_%s", i, name);
 		if (cc >= (int)sizeof(rng_name)) {
 			rte_errno = ENAMETOOLONG;
-			return -1;
+			goto error;
 		}
 
 		rxtx[i] = (action == DEV_CREATE) ?
@@ -553,14 +552,23 @@ eth_dev_ring_create(const char *name,
 						RING_F_SP_ENQ|RING_F_SC_DEQ) :
 				rte_ring_lookup(rng_name);
 		if (rxtx[i] == NULL)
-			return -1;
+			goto error;
 	}
 
 	if (do_eth_dev_ring_create(name, vdev, rxtx, num_rings, rxtx, num_rings,
 		numa_node, action, eth_dev) < 0)
-		return -1;
+		goto error;
 
 	return 0;
+
+error:
+	saved_errno = rte_errno;
+	if (action == DEV_CREATE) {
+		while (i != 0)
+			rte_ring_free(rxtx[--i]);
+	}
+	rte_errno = saved_errno;
+	return -1;
 }
 
 struct node_action_pair {

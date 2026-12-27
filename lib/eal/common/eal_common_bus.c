@@ -196,7 +196,7 @@ eal_bus_cleanup(void)
 		if (bus->cleanup == NULL)
 			continue;
 		if (bus->cleanup(bus) != 0)
-			ret = -1;
+			ret = -EFAULT;
 	}
 
 	return ret;

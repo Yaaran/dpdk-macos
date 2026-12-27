@@ -65,6 +65,7 @@ source_file_deps = {
     'test_cryptodev_security_tls_record.c': ['cryptodev', 'security'],
     'test_cycles.c': [],
     'test_debug.c': [],
+    'test_dev_event.c': [],
     'test_devargs.c': ['kvargs'],
     'test_dispatcher.c': ['dispatcher'],
     'test_distributor.c': ['distributor'],
@@ -152,6 +153,7 @@ source_file_deps = {
     'test_pmd_af_packet.c': ['net_af_packet', 'ethdev', 'bus_vdev'],
     'test_pmd_hostif.c': ['net_hostif', 'ethdev', 'bus_vdev'],
     'test_pmd_memif.c': ['ethdev', 'net_memif', 'bus_vdev'],
+    'test_pmd_null.c': ['net_null', 'ethdev', 'bus_vdev'],
     'test_pmd_pcap.c': ['net_pcap', 'ethdev', 'bus_vdev']  + packet_burst_generator_deps,
     'test_pmd_perf.c': ['ethdev', 'net'] + packet_burst_generator_deps,
     'test_pmd_ring.c': ['net_ring', 'ethdev', 'bus_vdev'],
@@ -250,15 +252,21 @@ foreach f, f_deps : source_file_deps
         endif
     endforeach
     # check for any external dependencies for this file
-    if source_file_ext_deps.has_key(f)
+    if has_deps and source_file_ext_deps.has_key(f)
         foreach d: source_file_ext_deps.get(f)
-            dep = dependency(d, required: false, method: 'pkg-config')
-            if not dep.found()
-                message('Skipping test file @0@ due to missing external dependency @1@'.format(f, d))
-                has_deps = false
+            if d == 'pcap'
+                # Use the same libpcap or system library as the PMD.
+                dep = pcap_dep
+                has_deps = dpdk_conf.has('RTE_HAS_LIBPCAP')
             else
-                ext_deps += dep
+                dep = dependency(d, required: false, method: 'pkg-config')
+                has_deps = dep.found()
             endif
+            if not has_deps
+                message('Skipping test file @0@ due to missing external dependency @1@'.format(f, d))
+                break
+            endif
+            ext_deps += dep
         endforeach
     endif
     if has_deps

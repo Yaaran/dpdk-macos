@@ -782,6 +782,7 @@ rte_eal_cleanup(void)
 {
 	static RTE_ATOMIC(uint32_t) run_once;
 	uint32_t has_run = 0;
+	int ret;
 
 	if (!rte_atomic_compare_exchange_strong_explicit(&run_once, &has_run, 1,
 			rte_memory_order_relaxed, rte_memory_order_relaxed)) {
@@ -793,7 +794,7 @@ rte_eal_cleanup(void)
 	struct internal_config *internal_conf =
 		eal_get_internal_configuration();
 	rte_service_finalize();
-	eal_bus_cleanup();
+	ret = eal_bus_cleanup();
 	rte_mp_channel_cleanup();
 	rte_eal_alarm_cleanup();
 	rte_trace_save();
@@ -802,7 +803,9 @@ rte_eal_cleanup(void)
 	rte_eal_memory_detach();
 	eal_cleanup_config(internal_conf);
 	eal_lcore_var_cleanup();
-	return 0;
+	if (ret != 0)
+		rte_errno = -ret;
+	return ret;
 }
 
 RTE_EXPORT_SYMBOL(rte_eal_create_uio_dev)

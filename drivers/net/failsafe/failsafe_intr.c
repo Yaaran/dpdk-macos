@@ -18,6 +18,7 @@
 #include <rte_ethdev.h>
 #include <rte_interrupts.h>
 #include <rte_io.h>
+#include <rte_pause.h>
 #include <rte_service_component.h>
 
 #include "failsafe_private.h"
@@ -40,7 +41,8 @@ fs_epoll_create1(int flags)
 	return epoll_create1(flags);
 #elif defined(BSD)
 	RTE_SET_USED(flags);
-	return -ENOTSUP;
+	errno = ENOTSUP;
+	return -1;
 #endif
 }
 
@@ -67,7 +69,10 @@ fs_rx_event_proxy_routine(void *data)
 	u64 = 1;
 	priv = data;
 	events = priv->rxp.evec;
-	n = rte_epoll_wait(priv->rxp.efd, events, NUM_RX_PROXIES, -1);
+	/* The service lcore must be able to poll other services and stop. */
+	n = rte_epoll_wait(priv->rxp.efd, events, NUM_RX_PROXIES, 0);
+	if (n <= 0)
+		return n == 0 ? -EAGAIN : n;
 	for (i = 0; i < n; i++) {
 		rxq = events[i].epdata.data;
 		if (rxq->enable_events && rxq->event_fd != -1) {
@@ -102,7 +107,11 @@ fs_rx_event_proxy_service_uninstall(struct fs_priv *priv)
 		rte_service_component_runstate_set(priv->rxp.sid, 0);
 		/* fall through */
 	case SS_REGISTERED:
+		/* The callback can still be using the event vector after unmap. */
+		while (rte_service_may_be_active(priv->rxp.sid) == 1)
+			rte_pause();
 		rte_service_component_unregister(priv->rxp.sid);
+		priv->rxp.sstate = SS_NO_SERVICE;
 		/* fall through */
 	default:
 		break;
@@ -234,8 +243,10 @@ fs_rx_event_proxy_install(struct fs_priv *priv)
 		goto error;
 	}
 	rc = fs_rx_event_proxy_service_install(priv);
-	if (rc < 0)
+	if (rc < 0) {
+		fs_rx_event_proxy_service_uninstall(priv);
 		goto error;
+	}
 	return 0;
 error:
 	if (priv->rxp.efd >= 0) {

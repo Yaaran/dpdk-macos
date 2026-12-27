@@ -30,7 +30,7 @@
 #include <rte_time.h>
 #include <rte_udp.h>
 
-#include <pcap/pcap.h>
+#include <pcap.h>
 
 #include "test.h"
 

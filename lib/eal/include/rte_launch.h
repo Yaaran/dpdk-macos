@@ -61,8 +61,10 @@ typedef int (lcore_function_t)(void *);
  *   The identifier of the lcore on which the function should be executed.
  * @return
  *   - 0: Success. Execution of function f started on the remote lcore.
+ *   - (-EINVAL): The function is NULL.
  *   - (-EBUSY): The remote lcore is not in a WAIT state.
- *   - (-EPIPE): Error reading or writing pipe to worker thread
+ *   - (-EPIPE): Error reading or writing the worker pipe. The function
+ *     is not called.
  */
 int rte_eal_remote_launch(lcore_function_t *f, void *arg, unsigned worker_id);
 
@@ -78,8 +80,8 @@ enum rte_rmt_call_main_t {
 /**
  * Launch a function on all lcores.
  *
- * Check that each WORKER lcore is in a WAIT state, then call
- * rte_eal_remote_launch() for each lcore.
+ * Check that each worker lcore is in the WAIT state, then wake all workers.
+ * The function is only dispatched once every worker has acknowledged.
  *
  * @param f
  *   The function to be called.
@@ -93,8 +95,11 @@ enum rte_rmt_call_main_t {
  *   about the completion of f on the other lcores.
  * @return
  *   - 0: Success. Execution of function f started on all remote lcores.
+ *   - (-EINVAL): The function is NULL.
  *   - (-EBUSY): At least one remote lcore is not in a WAIT state. In this
  *     case, no message is sent to any of the lcores.
+ *   - (-EPIPE): Error reading or writing a worker pipe. The function
+ *     is not called on any lcore, including the main lcore.
  */
 int rte_eal_mp_remote_launch(lcore_function_t *f, void *arg,
 			     enum rte_rmt_call_main_t call_main);

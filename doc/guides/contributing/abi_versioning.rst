@@ -409,6 +409,9 @@ The syntax of the ``check-abi.sh`` utility is::
 
 Where <refdir> specifies the directory housing the reference build of DPDK,
 and <newdir> specifies the DPDK build directory to check the ABI of.
+The validator requires versioned ELF shared libraries (``*.so.*``).
+It reports an error if the reference contains only static archives
+or macOS dynamic libraries (``*.dylib``).
 
 The ABI compatibility is automatically verified when using a build script
 from ``devtools``, if the variable ``DPDK_ABI_REF_VERSION`` is set with a tag,

@@ -13,6 +13,7 @@
 #include <eal_trace_internal.h>
 #include <rte_lcore.h>
 #include <rte_lcore_var.h>
+#include <rte_bitops.h>
 #include <rte_bitset.h>
 #include <rte_branch_prediction.h>
 #include <rte_common.h>
@@ -23,6 +24,7 @@
 #include <rte_trace_point.h>
 
 #include "eal_private.h"
+#include "eal_thread.h"
 
 #define RTE_SERVICE_NUM_MAX 64
 
@@ -30,9 +32,23 @@
 #define SERVICE_F_STATS_ENABLED (1 << 1)
 #define SERVICE_F_START_CHECK   (1 << 2)
 
-/* runstates for services and lcores, denoting if they are active or not */
+/* Lcore runstates. */
 #define RUNSTATE_STOPPED 0
 #define RUNSTATE_RUNNING 1
+
+/*
+ * Keep the two runstates and outstanding references in one atomic word.
+ * A worker holds one reference while polling. Each application iteration
+ * contributes more than all workers combined, so it can also be counted as
+ * a temporary mapping. The upper half distinguishes successive registrations.
+ */
+#define SERVICE_APP_ENABLED RTE_BIT64(0)
+#define SERVICE_COMP_ENABLED RTE_BIT64(1)
+#define SERVICE_ENABLED (SERVICE_APP_ENABLED | SERVICE_COMP_ENABLED)
+#define SERVICE_WORKER_REF RTE_BIT64(2)
+#define SERVICE_APP_REF (SERVICE_WORKER_REF * (RTE_MAX_LCORE + 1))
+#define SERVICE_REFS RTE_GENMASK64(31, 2)
+#define SERVICE_GENERATION RTE_GENMASK64(63, 32)
 
 /* internal representation of a service */
 struct __rte_cache_aligned rte_service_spec_impl {
@@ -46,15 +62,10 @@ struct __rte_cache_aligned rte_service_spec_impl {
 	rte_spinlock_t execute_lock;
 
 	/* API set/get-able variables */
-	RTE_ATOMIC(int8_t) app_runstate;
-	RTE_ATOMIC(int8_t) comp_runstate;
-	uint8_t internal_flags;
+	RTE_ATOMIC(uint64_t) state;
+	RTE_ATOMIC(uint8_t) internal_flags;
 
-	/* per service statistics */
-	/* Indicates how many cores the service is mapped to run on.
-	 * It does not indicate the number of cores the service is running
-	 * on currently.
-	 */
+	/* Permanent mappings only, independent of outstanding callbacks. */
 	RTE_ATOMIC(uint32_t) num_mapped_cores;
 };
 
@@ -65,6 +76,15 @@ struct service_stats {
 	RTE_ATOMIC(uint64_t) cycles;
 };
 
+static void
+service_stats_reset(struct service_stats *stats)
+{
+	rte_atomic_store_explicit(&stats->calls, 0, rte_memory_order_relaxed);
+	rte_atomic_store_explicit(&stats->idle_calls, 0, rte_memory_order_relaxed);
+	rte_atomic_store_explicit(&stats->error_calls, 0, rte_memory_order_relaxed);
+	rte_atomic_store_explicit(&stats->cycles, 0, rte_memory_order_relaxed);
+}
+
 /* the internal values of a service core */
 struct __rte_cache_aligned core_state {
 	/* map of services IDs are run on this core */
@@ -72,8 +92,8 @@ struct __rte_cache_aligned core_state {
 	RTE_ATOMIC(uint8_t) runstate; /* running or stopped */
 	RTE_ATOMIC(uint8_t) thread_active; /* indicates when thread is in service_run() */
 	uint8_t is_service_core; /* set if core is currently a service core */
-	RTE_BITSET_DECLARE(service_active_on_lcore, RTE_SERVICE_NUM_MAX);
 	RTE_ATOMIC(uint64_t) loops;
+	RTE_ATOMIC(uint64_t) loops_at_reset;
 	RTE_ATOMIC(uint64_t) cycles;
 	struct service_stats service_stats[RTE_SERVICE_NUM_MAX];
 };
@@ -86,6 +106,8 @@ static uint32_t rte_service_library_initialized;
 int32_t
 rte_service_init(void)
 {
+	int ret;
+
 	if (rte_service_library_initialized) {
 		EAL_LOG(NOTICE,
 			"service library init() called, init flag %d",
@@ -96,29 +118,29 @@ rte_service_init(void)
 	rte_services = rte_calloc("rte_services", RTE_SERVICE_NUM_MAX,
 			sizeof(struct rte_service_spec_impl),
 			RTE_CACHE_LINE_SIZE);
-	if (!rte_services) {
+	if (rte_services == NULL) {
 		EAL_LOG(ERR, "error allocating rte services array");
-		goto fail_mem;
+		return -ENOMEM;
 	}
 
 	if (lcore_states == NULL)
 		RTE_LCORE_VAR_ALLOC(lcore_states);
 
-	int i;
-	struct rte_config *cfg = rte_eal_get_configuration();
-	for (i = 0; i < RTE_MAX_LCORE; i++) {
-		if (lcore_config[i].core_role == RTE_LCORE_ROLE_SERVICE) {
-			if ((unsigned int)i == cfg->main_lcore)
-				continue;
-			rte_service_lcore_add(i);
+	for (unsigned int i = 0; i < RTE_MAX_LCORE; i++) {
+		if (lcore_config[i].core_role != RTE_LCORE_ROLE_SERVICE)
+			continue;
+		ret = rte_service_lcore_add(i);
+		if (ret != 0) {
+			EAL_LOG(ERR, "Cannot add service lcore %u: %d", i, ret);
+			rte_service_lcore_reset_all();
+			rte_free(rte_services);
+			rte_services = NULL;
+			return ret;
 		}
 	}
 
 	rte_service_library_initialized = 1;
 	return 0;
-fail_mem:
-	rte_free(rte_services);
-	return -ENOMEM;
 }
 
 RTE_EXPORT_SYMBOL(rte_service_finalize)
@@ -139,7 +161,8 @@ rte_service_finalize(void)
 static inline bool
 service_registered(uint32_t id)
 {
-	return rte_services[id].internal_flags & SERVICE_F_REGISTERED;
+	return (rte_atomic_load_explicit(&rte_services[id].internal_flags,
+			rte_memory_order_acquire) & SERVICE_F_REGISTERED) != 0;
 }
 
 static inline bool
@@ -167,7 +190,8 @@ service_get(uint32_t id)
 static inline int
 service_stats_enabled(struct rte_service_spec_impl *impl)
 {
-	return !!(impl->internal_flags & SERVICE_F_STATS_ENABLED);
+	return (rte_atomic_load_explicit(&impl->internal_flags, rte_memory_order_relaxed) &
+			SERVICE_F_STATS_ENABLED) != 0;
 }
 
 static inline int
@@ -176,17 +200,24 @@ service_mt_safe(struct rte_service_spec_impl *s)
 	return !!(s->spec.capabilities & RTE_SERVICE_CAP_MT_SAFE);
 }
 
+static void
+service_set_flag(struct rte_service_spec_impl *s, uint8_t flag, bool enabled)
+{
+	if (enabled)
+		rte_atomic_fetch_or_explicit(&s->internal_flags, flag, rte_memory_order_relaxed);
+	else
+		rte_atomic_fetch_and_explicit(&s->internal_flags, (uint8_t)~flag,
+				rte_memory_order_relaxed);
+}
+
 RTE_EXPORT_SYMBOL(rte_service_set_stats_enable)
 int32_t
 rte_service_set_stats_enable(uint32_t id, int32_t enabled)
 {
 	struct rte_service_spec_impl *s;
-	SERVICE_VALID_GET_OR_ERR_RET(id, s, 0);
+	SERVICE_VALID_GET_OR_ERR_RET(id, s, -EINVAL);
 
-	if (enabled)
-		s->internal_flags |= SERVICE_F_STATS_ENABLED;
-	else
-		s->internal_flags &= ~(SERVICE_F_STATS_ENABLED);
+	service_set_flag(s, SERVICE_F_STATS_ENABLED, enabled != 0);
 
 	return 0;
 }
@@ -196,12 +227,9 @@ int32_t
 rte_service_set_runstate_mapped_check(uint32_t id, int32_t enabled)
 {
 	struct rte_service_spec_impl *s;
-	SERVICE_VALID_GET_OR_ERR_RET(id, s, 0);
+	SERVICE_VALID_GET_OR_ERR_RET(id, s, -EINVAL);
 
-	if (enabled)
-		s->internal_flags |= SERVICE_F_START_CHECK;
-	else
-		s->internal_flags &= ~(SERVICE_F_START_CHECK);
+	service_set_flag(s, SERVICE_F_START_CHECK, enabled != 0);
 
 	return 0;
 }
@@ -273,7 +301,8 @@ rte_service_component_register(const struct rte_service_spec *spec,
 
 	struct rte_service_spec_impl *s = &rte_services[free_slot];
 	s->spec = *spec;
-	s->internal_flags |= SERVICE_F_REGISTERED | SERVICE_F_START_CHECK;
+	rte_atomic_store_explicit(&s->internal_flags, SERVICE_F_REGISTERED | SERVICE_F_START_CHECK,
+			rte_memory_order_release);
 
 	rte_service_count++;
 
@@ -285,6 +314,12 @@ rte_service_component_register(const struct rte_service_spec *spec,
 	return 0;
 }
 
+static inline bool
+service_running(uint64_t state)
+{
+	return (state & SERVICE_ENABLED) == SERVICE_ENABLED;
+}
+
 RTE_EXPORT_SYMBOL(rte_service_component_unregister)
 int32_t
 rte_service_component_unregister(uint32_t id)
@@ -292,19 +327,47 @@ rte_service_component_unregister(uint32_t id)
 	struct rte_service_spec_impl *s;
 	SERVICE_VALID_GET_OR_ERR_RET(id, s, -EINVAL);
 
+	/*
+	 * An application can start an iteration even without a mapped worker.
+	 * After either runstate is stopped, the last callback may still be using
+	 * the service specification and updating its statistics.
+	 */
+	uint64_t state = rte_atomic_load_explicit(&s->state, rte_memory_order_acquire);
+
+	if (service_running(state) || (state & SERVICE_REFS) != 0)
+		return -EBUSY;
+
+	uint64_t next = (state & SERVICE_GENERATION) + RTE_BIT64(32);
+
+	if (!rte_atomic_compare_exchange_strong_explicit(&s->state, &state, next,
+			rte_memory_order_acq_rel, rte_memory_order_relaxed))
+		return -EBUSY;
+
 	rte_service_count--;
 
-	s->internal_flags &= ~(SERVICE_F_REGISTERED);
+	rte_atomic_store_explicit(&s->internal_flags, 0, rte_memory_order_relaxed);
 
 	unsigned int lcore_id;
 	struct core_state *cs;
-	/* clear the run-bit in all cores */
-	RTE_LCORE_VAR_FOREACH(lcore_id, cs, lcore_states)
-		rte_bitset_clear(cs->mapped_services, id);
+	/* A new service may reuse this ID on any lcore. */
+	RTE_LCORE_VAR_FOREACH(lcore_id, cs, lcore_states) {
+		rte_bitset_atomic_clear(cs->mapped_services, id, rte_memory_order_seq_cst);
+		service_stats_reset(&cs->service_stats[id]);
+	}
 
-	memset(&rte_services[id], 0, sizeof(struct rte_service_spec_impl));
+	rte_atomic_store_explicit(&s->num_mapped_cores, 0, rte_memory_order_relaxed);
+	memset(&s->spec, 0, sizeof(s->spec));
 
 	return 0;
+}
+
+static void
+service_set_runstate(struct rte_service_spec_impl *s, uint64_t flag, uint32_t runstate)
+{
+	if (runstate != 0)
+		rte_atomic_fetch_or_explicit(&s->state, flag, rte_memory_order_release);
+	else
+		rte_atomic_fetch_and_explicit(&s->state, ~flag, rte_memory_order_release);
 }
 
 RTE_EXPORT_SYMBOL(rte_service_component_runstate_set)
@@ -314,16 +377,7 @@ rte_service_component_runstate_set(uint32_t id, uint32_t runstate)
 	struct rte_service_spec_impl *s;
 	SERVICE_VALID_GET_OR_ERR_RET(id, s, -EINVAL);
 
-	/* comp_runstate act as the guard variable. Use store-release
-	 * memory order. This synchronizes with load-acquire in
-	 * service_run and service_runstate_get function.
-	 */
-	if (runstate)
-		rte_atomic_store_explicit(&s->comp_runstate, RUNSTATE_RUNNING,
-			rte_memory_order_release);
-	else
-		rte_atomic_store_explicit(&s->comp_runstate, RUNSTATE_STOPPED,
-			rte_memory_order_release);
+	service_set_runstate(s, SERVICE_COMP_ENABLED, runstate);
 
 	return 0;
 }
@@ -335,16 +389,7 @@ rte_service_runstate_set(uint32_t id, uint32_t runstate)
 	struct rte_service_spec_impl *s;
 	SERVICE_VALID_GET_OR_ERR_RET(id, s, -EINVAL);
 
-	/* app_runstate act as the guard variable. Use store-release
-	 * memory order. This synchronizes with load-acquire in
-	 * service_run runstate_get function.
-	 */
-	if (runstate)
-		rte_atomic_store_explicit(&s->app_runstate, RUNSTATE_RUNNING,
-			rte_memory_order_release);
-	else
-		rte_atomic_store_explicit(&s->app_runstate, RUNSTATE_STOPPED,
-			rte_memory_order_release);
+	service_set_runstate(s, SERVICE_APP_ENABLED, runstate);
 
 	rte_eal_trace_service_runstate_set(id, runstate);
 	return 0;
@@ -357,38 +402,21 @@ rte_service_runstate_get(uint32_t id)
 	struct rte_service_spec_impl *s;
 	SERVICE_VALID_GET_OR_ERR_RET(id, s, -EINVAL);
 
-	/* comp_runstate and app_runstate act as the guard variables.
-	 * Use load-acquire memory order. This synchronizes with
-	 * store-release in service state set functions.
-	 */
-	if (rte_atomic_load_explicit(&s->comp_runstate, rte_memory_order_acquire) ==
-			RUNSTATE_RUNNING &&
-	    rte_atomic_load_explicit(&s->app_runstate, rte_memory_order_acquire) ==
-			RUNSTATE_RUNNING) {
-		int check_disabled = !(s->internal_flags &
-			SERVICE_F_START_CHECK);
-		int lcore_mapped = (rte_atomic_load_explicit(&s->num_mapped_cores,
-			rte_memory_order_relaxed) > 0);
+	uint64_t state = rte_atomic_load_explicit(&s->state, rte_memory_order_acquire);
 
-		return (check_disabled | lcore_mapped);
-	} else
+	if (!service_running(state))
 		return 0;
-
+	return (state & SERVICE_REFS) >= SERVICE_APP_REF ||
+		rte_atomic_load_explicit(&s->num_mapped_cores, rte_memory_order_relaxed) != 0 ||
+		(rte_atomic_load_explicit(&s->internal_flags, rte_memory_order_relaxed) &
+			SERVICE_F_START_CHECK) == 0;
 }
 
 static void
 service_counter_add(RTE_ATOMIC(uint64_t) *counter, uint64_t operand)
 {
-	/* The lcore service worker thread is the only writer, and
-	 * thus only a non-atomic load and an atomic store is needed,
-	 * and not the more expensive atomic add.
-	 */
-	uint64_t value;
-
-	value = rte_atomic_load_explicit(counter, rte_memory_order_relaxed);
-
-	rte_atomic_store_explicit(counter, value + operand,
-				  rte_memory_order_relaxed);
+	/* A concurrent reset is also a writer. */
+	rte_atomic_fetch_add_explicit(counter, operand, rte_memory_order_relaxed);
 }
 
 static inline void
@@ -426,28 +454,50 @@ service_runner_do_callback(struct rte_service_spec_impl *s,
 }
 
 
-/* Expects the service 's' is valid. */
+/*
+ * Order entry against both a stop and a concurrent unmap followed by a
+ * quiescence check. A failed attempt may retry only for the same registration.
+ */
+static inline bool
+service_enter(struct rte_service_spec_impl *s, uint64_t state, uint64_t ref)
+{
+	const uint64_t generation = state & SERVICE_GENERATION;
+
+	while (service_running(state) && (state & SERVICE_GENERATION) == generation) {
+		if (unlikely((state & SERVICE_REFS) > SERVICE_REFS - ref))
+			return false;
+		if (rte_atomic_compare_exchange_weak_explicit(&s->state, &state, state + ref,
+				rte_memory_order_seq_cst, rte_memory_order_relaxed))
+			return true;
+	}
+	return false;
+}
+
+static inline void
+service_leave(struct rte_service_spec_impl *s, uint64_t ref)
+{
+	rte_atomic_fetch_sub_explicit(&s->state, ref, rte_memory_order_release);
+}
+
+/* Each polling lcore tracks its own references. Application calls use NULL. */
 static int32_t
-service_run(uint32_t i, struct core_state *cs, const uint64_t *mapped_services,
+service_run(uint32_t i, struct core_state *cs, uint64_t *active,
 	    struct rte_service_spec_impl *s, uint32_t serialize_mt_unsafe)
 {
-	if (!s)
-		return -EINVAL;
+	if (active != NULL) {
+		if (!rte_bitset_test(active, i)) {
+			uint64_t state = rte_atomic_load_explicit(&s->state,
+					rte_memory_order_relaxed);
 
-	/* comp_runstate and app_runstate act as the guard variables.
-	 * Use load-acquire memory order. This synchronizes with
-	 * store-release in service state set functions.
-	 */
-	if (rte_atomic_load_explicit(&s->comp_runstate, rte_memory_order_acquire) !=
-			RUNSTATE_RUNNING ||
-	    rte_atomic_load_explicit(&s->app_runstate, rte_memory_order_acquire) !=
-			RUNSTATE_RUNNING ||
-	    !rte_bitset_test(mapped_services, i)) {
-		rte_bitset_clear(cs->service_active_on_lcore, i);
-		return -ENOEXEC;
+			if (!service_enter(s, state, SERVICE_WORKER_REF))
+				return -ENOEXEC;
+			rte_bitset_set(active, i);
+		}
+		if (!rte_bitset_atomic_test(cs->mapped_services, i, rte_memory_order_seq_cst))
+			goto inactive;
 	}
-
-	rte_bitset_set(cs->service_active_on_lcore, i);
+	if (!service_running(rte_atomic_load_explicit(&s->state, rte_memory_order_acquire)))
+		goto inactive;
 
 	if ((service_mt_safe(s) == 0) && (serialize_mt_unsafe == 1)) {
 		if (!rte_spinlock_trylock(&s->execute_lock))
@@ -459,51 +509,61 @@ service_run(uint32_t i, struct core_state *cs, const uint64_t *mapped_services,
 		service_runner_do_callback(s, cs, i);
 
 	return 0;
+
+inactive:
+	if (active != NULL) {
+		rte_bitset_clear(active, i);
+		service_leave(s, SERVICE_WORKER_REF);
+	}
+	return -ENOEXEC;
 }
 
 RTE_EXPORT_SYMBOL(rte_service_may_be_active)
 int32_t
 rte_service_may_be_active(uint32_t id)
 {
-	uint32_t ids[RTE_MAX_LCORE] = {0};
-	int32_t lcore_count = rte_service_lcore_list(ids, RTE_MAX_LCORE);
-	int i;
+	struct rte_service_spec_impl *s;
 
-	if (!service_valid(id))
-		return -EINVAL;
+	SERVICE_VALID_GET_OR_ERR_RET(id, s, -EINVAL);
 
-	for (i = 0; i < lcore_count; i++) {
-		struct core_state *cs =
-			RTE_LCORE_VAR_LCORE(ids[i], lcore_states);
-
-		if (rte_bitset_test(cs->service_active_on_lcore, id))
-			return 1;
-	}
-
-	return 0;
+	return (rte_atomic_load_explicit(&s->state, rte_memory_order_seq_cst) & SERVICE_REFS) != 0;
 }
 
 RTE_EXPORT_SYMBOL(rte_service_run_iter_on_app_lcore)
 int32_t
 rte_service_run_iter_on_app_lcore(uint32_t id, uint32_t serialize_mt_unsafe)
 {
-	struct core_state *cs =	RTE_LCORE_VAR(lcore_states);
+	struct core_state *cs = RTE_LCORE_VAR(lcore_states);
 	struct rte_service_spec_impl *s;
+	uint64_t state;
 
-	SERVICE_VALID_GET_OR_ERR_RET(id, s, -EINVAL);
+	if (id >= RTE_SERVICE_NUM_MAX)
+		return -EINVAL;
+	s = service_get(id);
+	/* Snapshot the generation before validating the ID. */
+	state = rte_atomic_load_explicit(&s->state, rte_memory_order_relaxed);
+	if (!service_registered(id))
+		return -EINVAL;
+	if (!service_enter(s, state, SERVICE_APP_REF))
+		return -ENOEXEC;
 
-	/* Increment num_mapped_cores to reflect that this core is
-	 * now mapped capable of running the service.
-	 */
-	rte_atomic_fetch_add_explicit(&s->num_mapped_cores, 1, rte_memory_order_relaxed);
+	int ret = service_run(id, cs, NULL, s, serialize_mt_unsafe);
 
-	RTE_BITSET_DECLARE(all_services, RTE_SERVICE_NUM_MAX);
-	rte_bitset_set_all(all_services, RTE_SERVICE_NUM_MAX);
-	int ret = service_run(id, cs, all_services, s, serialize_mt_unsafe);
-
-	rte_atomic_fetch_sub_explicit(&s->num_mapped_cores, 1, rte_memory_order_relaxed);
+	service_leave(s, SERVICE_APP_REF);
 
 	return ret;
+}
+
+/* Bitset iteration requires a private copy when mappings can change. */
+static inline void
+service_mappings_load(const struct core_state *cs, uint64_t *mapped)
+{
+	for (unsigned int i = 0; i < RTE_DIM(cs->mapped_services); i++) {
+		const uint64_t __rte_atomic *word =
+			(const uint64_t __rte_atomic *)&cs->mapped_services[i];
+
+		mapped[i] = rte_atomic_load_explicit(word, rte_memory_order_acquire);
+	}
 }
 
 static int32_t
@@ -511,6 +571,9 @@ service_runner_func(void *arg)
 {
 	RTE_SET_USED(arg);
 	struct core_state *cs = RTE_LCORE_VAR(lcore_states);
+	RTE_BITSET_DECLARE(active, RTE_SERVICE_NUM_MAX) = {0};
+	uint64_t loops = rte_atomic_load_explicit(&cs->loops, rte_memory_order_relaxed);
+	ssize_t id;
 
 	rte_atomic_store_explicit(&cs->thread_active, 1, rte_memory_order_seq_cst);
 
@@ -520,20 +583,23 @@ service_runner_func(void *arg)
 	 */
 	while (rte_atomic_load_explicit(&cs->runstate, rte_memory_order_acquire) ==
 			RUNSTATE_RUNNING) {
-		ssize_t id;
+		RTE_BITSET_DECLARE(mapped, RTE_SERVICE_NUM_MAX);
+		RTE_BITSET_DECLARE(pending, RTE_SERVICE_NUM_MAX);
 
-		RTE_BITSET_FOREACH_SET(id, cs->mapped_services, RTE_SERVICE_NUM_MAX) {
-			/* return value ignored as no change to code flow */
-			service_run(id, cs, cs->mapped_services, service_get(id), 1);
-		}
+		/* Visit a removed service once more to retire its activity bit. */
+		service_mappings_load(cs, mapped);
+		rte_bitset_or(pending, mapped, active, RTE_SERVICE_NUM_MAX);
+		RTE_BITSET_FOREACH_SET(id, pending, RTE_SERVICE_NUM_MAX)
+			service_run(id, cs, active, service_get(id), 1);
 
-		rte_atomic_store_explicit(&cs->loops, cs->loops + 1, rte_memory_order_relaxed);
+		/* Only this lcore advances the loop count, even during a reset. */
+		loops++;
+		rte_atomic_store_explicit(&cs->loops, loops, rte_memory_order_relaxed);
 	}
 
-	/* Switch off this core for all services, to ensure that future
-	 * calls to may_be_active() know this core is switched off.
-	 */
-	rte_bitset_clear_all(cs->service_active_on_lcore, RTE_SERVICE_NUM_MAX);
+	/* Retire even if the lcore was removed while its callback ran. */
+	RTE_BITSET_FOREACH_SET(id, active, RTE_SERVICE_NUM_MAX)
+		service_leave(service_get(id), SERVICE_WORKER_REF);
 
 	/* Use SEQ CST memory ordering to avoid any re-ordering around
 	 * this store, ensuring that once this store is visible, the service
@@ -609,7 +675,19 @@ rte_service_lcore_count_services(uint32_t lcore)
 	if (!cs->is_service_core)
 		return -ENOTSUP;
 
-	return rte_bitset_count_set(cs->mapped_services, RTE_SERVICE_NUM_MAX);
+	RTE_BITSET_DECLARE(mapped, RTE_SERVICE_NUM_MAX);
+
+	service_mappings_load(cs, mapped);
+	return rte_bitset_count_set(mapped, RTE_SERVICE_NUM_MAX);
+}
+
+static void
+service_lcore_set_stopped(uint32_t lcore)
+{
+	struct core_state *cs = RTE_LCORE_VAR_LCORE(lcore, lcore_states);
+
+	rte_atomic_store_explicit(&cs->runstate, RUNSTATE_STOPPED, rte_memory_order_release);
+	rte_eal_trace_service_lcore_stop(lcore);
 }
 
 RTE_EXPORT_SYMBOL(rte_service_start_with_defaults)
@@ -621,19 +699,30 @@ rte_service_start_with_defaults(void)
 	 */
 	uint32_t i;
 	int ret;
-	uint32_t count = rte_service_get_count();
 
 	int32_t lcore_iter = 0;
 	uint32_t ids[RTE_MAX_LCORE] = {0};
+	bool started[RTE_MAX_LCORE] = {false};
 	int32_t lcore_count = rte_service_lcore_list(ids, RTE_MAX_LCORE);
 
+	if (lcore_count < 0)
+		return lcore_count;
 	if (lcore_count == 0)
 		return -ENOTSUP;
 
-	for (i = 0; (int)i < lcore_count; i++)
-		rte_service_lcore_start(ids[i]);
+	for (i = 0; (int)i < lcore_count; i++) {
+		ret = rte_service_lcore_start(ids[i]);
+		if (ret == -EALREADY)
+			continue;
+		if (ret != 0)
+			goto launch_failed;
+		started[i] = true;
+	}
 
-	for (i = 0; i < count; i++) {
+	for (i = 0; i < RTE_SERVICE_NUM_MAX; i++) {
+		if (!service_registered(i))
+			continue;
+
 		/* do 1:1 core mapping here, with each service getting
 		 * assigned a single core by default. Adding multiple services
 		 * should multiplex to a single core, or 1:1 if there are the
@@ -653,6 +742,17 @@ rte_service_start_with_defaults(void)
 	}
 
 	return 0;
+
+launch_failed:
+	/* No new mappings yet. Restore only the cores started by this call. */
+	while (i != 0) {
+		i--;
+		if (started[i]) {
+			service_lcore_set_stopped(ids[i]);
+			rte_eal_wait_lcore(ids[i]);
+		}
+	}
+	return ret;
 }
 
 static int32_t
@@ -666,22 +766,24 @@ service_update(uint32_t sid, uint32_t lcore, uint32_t *set, uint32_t *enabled)
 		return -EINVAL;
 
 	if (set) {
-		bool lcore_mapped = rte_bitset_test(cs->mapped_services, sid);
+		bool lcore_mapped = rte_bitset_atomic_test(cs->mapped_services, sid,
+				rte_memory_order_relaxed);
 
 		if (*set && !lcore_mapped) {
-			rte_bitset_set(cs->mapped_services, sid);
+			rte_bitset_atomic_set(cs->mapped_services, sid, rte_memory_order_release);
 			rte_atomic_fetch_add_explicit(&rte_services[sid].num_mapped_cores,
 				1, rte_memory_order_relaxed);
 		}
 		if (!*set && lcore_mapped) {
-			rte_bitset_clear(cs->mapped_services, sid);
+			rte_bitset_atomic_clear(cs->mapped_services, sid, rte_memory_order_seq_cst);
 			rte_atomic_fetch_sub_explicit(&rte_services[sid].num_mapped_cores,
 				1, rte_memory_order_relaxed);
 		}
 	}
 
 	if (enabled)
-		*enabled = rte_bitset_test(cs->mapped_services, sid);
+		*enabled = rte_bitset_atomic_test(cs->mapped_services, sid,
+				rte_memory_order_relaxed);
 
 	return 0;
 }
@@ -723,6 +825,21 @@ set_lcore_state(uint32_t lcore, int32_t state)
 	rte_eal_trace_service_lcore_state_change(lcore, state);
 }
 
+static void
+service_lcore_unmap_all(struct core_state *cs)
+{
+	RTE_BITSET_DECLARE(mapped, RTE_SERVICE_NUM_MAX);
+	ssize_t id;
+
+	/* Application lcores can hold temporary mappings during a reset. */
+	service_mappings_load(cs, mapped);
+	RTE_BITSET_FOREACH_SET(id, mapped, RTE_SERVICE_NUM_MAX) {
+		rte_bitset_atomic_clear(cs->mapped_services, id, rte_memory_order_seq_cst);
+		rte_atomic_fetch_sub_explicit(&rte_services[id].num_mapped_cores, 1,
+				rte_memory_order_relaxed);
+	}
+}
+
 RTE_EXPORT_SYMBOL(rte_service_lcore_reset_all)
 int32_t
 rte_service_lcore_reset_all(void)
@@ -733,7 +850,7 @@ rte_service_lcore_reset_all(void)
 		struct core_state *cs =	RTE_LCORE_VAR_LCORE(i, lcore_states);
 
 		if (cs->is_service_core) {
-			rte_bitset_clear_all(cs->mapped_services, RTE_SERVICE_NUM_MAX);
+			service_lcore_unmap_all(cs);
 			set_lcore_state(i, RTE_LCORE_ROLE_RTE);
 			/* runstate act as guard variable Use
 			 * store-release memory order here to synchronize
@@ -743,10 +860,6 @@ rte_service_lcore_reset_all(void)
 				RUNSTATE_STOPPED, rte_memory_order_release);
 		}
 	}
-	for (i = 0; i < RTE_SERVICE_NUM_MAX; i++)
-		rte_atomic_store_explicit(&rte_services[i].num_mapped_cores, 0,
-			rte_memory_order_relaxed);
-
 	return 0;
 }
 
@@ -760,6 +873,10 @@ rte_service_lcore_add(uint32_t lcore)
 	struct core_state *cs =	RTE_LCORE_VAR_LCORE(lcore, lcore_states);
 	if (cs->is_service_core)
 		return -EALREADY;
+	if (lcore == rte_get_main_lcore() || rte_lcore_is_enabled(lcore) == 0)
+		return -EINVAL;
+	if (rte_eal_get_lcore_state(lcore) != WAIT)
+		return -EBUSY;
 
 	set_lcore_state(lcore, RTE_LCORE_ROLE_SERVICE);
 
@@ -771,7 +888,7 @@ rte_service_lcore_add(uint32_t lcore)
 	rte_atomic_store_explicit(&cs->runstate, RUNSTATE_STOPPED,
 		rte_memory_order_release);
 
-	return rte_eal_wait_lcore(lcore);
+	return 0;
 }
 
 RTE_EXPORT_SYMBOL(rte_service_lcore_del)
@@ -793,6 +910,7 @@ rte_service_lcore_del(uint32_t lcore)
 			RUNSTATE_STOPPED)
 		return -EBUSY;
 
+	service_lcore_unmap_all(cs);
 	set_lcore_state(lcore, RTE_LCORE_ROLE_RTE);
 
 	return 0;
@@ -802,6 +920,8 @@ RTE_EXPORT_SYMBOL(rte_service_lcore_start)
 int32_t
 rte_service_lcore_start(uint32_t lcore)
 {
+	int ret;
+
 	if (lcore >= RTE_MAX_LCORE)
 		return -EINVAL;
 
@@ -817,18 +937,19 @@ rte_service_lcore_start(uint32_t lcore)
 			RUNSTATE_RUNNING)
 		return -EALREADY;
 
-	/* set core to run state first, and then launch otherwise it will
-	 * return immediately as runstate keeps it in the service poll loop
-	 */
-	/* Use load-acquire memory order here to synchronize with
-	 * store-release in runstate update functions.
-	 */
+	/* A cancelled launch can still be awaiting its acknowledgment. */
+	ret = eal_thread_check_worker(lcore);
+	if (ret != 0)
+		return ret;
+
+	/* The poll loop must see RUNNING as soon as its callback starts. */
 	rte_atomic_store_explicit(&cs->runstate, RUNSTATE_RUNNING, rte_memory_order_release);
-
-	rte_eal_trace_service_lcore_start(lcore);
-
-	int ret = rte_eal_remote_launch(service_runner_func, 0, lcore);
-	/* returns -EBUSY if the core is already launched, 0 on success */
+	ret = rte_eal_remote_launch(service_runner_func, NULL, lcore);
+	if (ret != 0)
+		rte_atomic_store_explicit(&cs->runstate, RUNSTATE_STOPPED,
+				rte_memory_order_release);
+	else
+		rte_eal_trace_service_lcore_start(lcore);
 	return ret;
 }
 
@@ -836,10 +957,10 @@ RTE_EXPORT_SYMBOL(rte_service_lcore_stop)
 int32_t
 rte_service_lcore_stop(uint32_t lcore)
 {
-	struct core_state *cs =	RTE_LCORE_VAR_LCORE(lcore, lcore_states);
-
 	if (lcore >= RTE_MAX_LCORE)
 		return -EINVAL;
+
+	struct core_state *cs = RTE_LCORE_VAR_LCORE(lcore, lcore_states);
 
 	/* runstate act as the guard variable. Use load-acquire
 	 * memory order here to synchronize with store-release
@@ -852,7 +973,8 @@ rte_service_lcore_stop(uint32_t lcore)
 	uint32_t i;
 
 	for (i = 0; i < RTE_SERVICE_NUM_MAX; i++) {
-		bool enabled = rte_bitset_test(cs->mapped_services, i);
+		bool enabled = rte_bitset_atomic_test(cs->mapped_services, i,
+				rte_memory_order_relaxed);
 		bool service_running = rte_service_runstate_get(i);
 		bool only_core = (1 ==
 			rte_atomic_load_explicit(&rte_services[i].num_mapped_cores,
@@ -866,14 +988,7 @@ rte_service_lcore_stop(uint32_t lcore)
 			return -EBUSY;
 	}
 
-	/* Use store-release memory order here to synchronize with
-	 * load-acquire in runstate read functions.
-	 */
-	rte_atomic_store_explicit(&cs->runstate, RUNSTATE_STOPPED,
-		rte_memory_order_release);
-
-	rte_eal_trace_service_lcore_stop(lcore);
-
+	service_lcore_set_stopped(lcore);
 	return 0;
 }
 
@@ -881,8 +996,9 @@ static uint64_t
 lcore_attr_get_loops(unsigned int lcore)
 {
 	struct core_state *cs =	RTE_LCORE_VAR_LCORE(lcore, lcore_states);
+	uint64_t base = rte_atomic_load_explicit(&cs->loops_at_reset, rte_memory_order_acquire);
 
-	return rte_atomic_load_explicit(&cs->loops, rte_memory_order_relaxed);
+	return rte_atomic_load_explicit(&cs->loops, rte_memory_order_relaxed) - base;
 }
 
 static uint64_t
@@ -938,13 +1054,9 @@ attr_get(uint32_t id, lcore_attr_get_fun lcore_attr_get)
 	unsigned int lcore;
 	uint64_t sum = 0;
 
-	for (lcore = 0; lcore < RTE_MAX_LCORE; lcore++) {
-		struct core_state *cs =
-			RTE_LCORE_VAR_LCORE(lcore, lcore_states);
-
-		if (cs->is_service_core)
-			sum += lcore_attr_get(id, lcore);
-	}
+	/* Application lcores and former service lcores also contribute. */
+	for (lcore = 0; lcore < RTE_MAX_LCORE; lcore++)
+		sum += lcore_attr_get(id, lcore);
 
 	return sum;
 }
@@ -1039,7 +1151,7 @@ rte_service_attr_reset_all(uint32_t id)
 		struct core_state *cs =
 			RTE_LCORE_VAR_LCORE(lcore, lcore_states);
 
-		cs->service_stats[id] = (struct service_stats) {};
+		service_stats_reset(&cs->service_stats[id]);
 	}
 
 	return 0;
@@ -1057,7 +1169,11 @@ rte_service_lcore_attr_reset_all(uint32_t lcore)
 	if (!cs->is_service_core)
 		return -ENOTSUP;
 
-	cs->loops = 0;
+	/* Publish a baseline so even an idle polling loop needs no atomic add. */
+	uint64_t loops = rte_atomic_load_explicit(&cs->loops, rte_memory_order_relaxed);
+
+	rte_atomic_store_explicit(&cs->loops_at_reset, loops, rte_memory_order_release);
+	rte_atomic_store_explicit(&cs->cycles, 0, rte_memory_order_relaxed);
 
 	return 0;
 }
@@ -1072,29 +1188,24 @@ service_dump_one(FILE *f, uint32_t id)
 	service_calls = attr_get_service_calls(id);
 	service_cycles = attr_get_service_cycles(id);
 
-	/* avoid divide by zero */
-	if (service_calls == 0)
-		service_calls = 1;
-
 	s = service_get(id);
 
 	fprintf(f, "  %s: stats %d\tcalls %"PRIu64"\tcycles %"
 		PRIu64"\tavg: %"PRIu64"\n",
 		s->spec.name, service_stats_enabled(s), service_calls,
-		service_cycles, service_cycles / service_calls);
+		service_cycles, service_calls == 0 ? 0 : service_cycles / service_calls);
 }
 
 static void
 service_dump_calls_per_lcore(FILE *f, uint32_t lcore)
 {
 	uint32_t i;
-	struct core_state *cs =	RTE_LCORE_VAR_LCORE(lcore, lcore_states);
 
 	fprintf(f, "%02d\t", lcore);
 	for (i = 0; i < RTE_SERVICE_NUM_MAX; i++) {
 		if (!service_registered(i))
 			continue;
-		fprintf(f, "%"PRIu64"\t", cs->service_stats[i].calls);
+		fprintf(f, "%"PRIu64"\t", lcore_attr_get_service_calls(i, lcore));
 	}
 	fprintf(f, "\n");
 }

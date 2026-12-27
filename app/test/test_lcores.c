@@ -8,7 +8,9 @@
 
 #include <rte_common.h>
 #include <rte_errno.h>
+#include <rte_launch.h>
 #include <rte_lcore.h>
+#include <rte_pause.h>
 #include <rte_thread.h>
 #include <rte_stdatomic.h>
 
@@ -390,6 +392,70 @@ test_ctrl_thread(void)
 }
 
 static int
+record_launch(void *arg)
+{
+	unsigned int *calls = arg;
+	unsigned int id = rte_lcore_id();
+
+	calls[id]++;
+	return (int)id + 1;
+}
+
+static int
+hold_worker(void *arg)
+{
+	__rte_atomic bool *stop = arg;
+
+	while (!rte_atomic_load_explicit(stop, rte_memory_order_relaxed))
+		rte_pause();
+	return 0;
+}
+
+static int
+test_remote_launch(void)
+{
+	unsigned int calls[RTE_MAX_LCORE] = {0};
+	unsigned int id, last = RTE_MAX_LCORE;
+	RTE_ATOMIC(bool) stop = false;
+	int rc;
+
+	TEST_ASSERT_EQUAL(rte_eal_mp_remote_launch(NULL, NULL, SKIP_MAIN), -EINVAL,
+			"Accepted a NULL callback");
+	RTE_LCORE_FOREACH_WORKER(id)
+		last = id;
+	if (last != RTE_MAX_LCORE) {
+		TEST_ASSERT_EQUAL(rte_eal_remote_launch(NULL, NULL, last), -EINVAL,
+				"Accepted a NULL callback on lcore %u", last);
+		TEST_ASSERT_SUCCESS(rte_eal_remote_launch(hold_worker, &stop, last),
+				"Cannot start worker %u", last);
+		rc = rte_eal_mp_remote_launch(record_launch, calls, CALL_MAIN);
+		rte_atomic_store_explicit(&stop, true, rte_memory_order_relaxed);
+		rte_eal_mp_wait_lcore();
+		TEST_ASSERT_EQUAL(rc, -EBUSY, "Accepted a busy worker");
+		RTE_LCORE_FOREACH(id)
+			TEST_ASSERT_EQUAL(calls[id], 0U, "Partial launch on lcore %u", id);
+	}
+
+	TEST_ASSERT_SUCCESS(rte_eal_mp_remote_launch(record_launch, calls, SKIP_MAIN),
+			"Cannot launch workers");
+	rte_eal_mp_wait_lcore();
+	TEST_ASSERT_EQUAL(calls[rte_get_main_lcore()], 0U, "Main lcore was not skipped");
+	RTE_LCORE_FOREACH_WORKER(id) {
+		TEST_ASSERT_EQUAL(calls[id], 1U, "Unexpected call count on lcore %u", id);
+		TEST_ASSERT_EQUAL(rte_eal_wait_lcore(id), (int)id + 1,
+				"Wrong result on lcore %u", id);
+	}
+
+	TEST_ASSERT_SUCCESS(rte_eal_mp_remote_launch(record_launch, calls, CALL_MAIN),
+			"Cannot relaunch all lcores");
+	rte_eal_mp_wait_lcore();
+	RTE_LCORE_FOREACH(id)
+		TEST_ASSERT_EQUAL(calls[id], id == rte_get_main_lcore() ? 1U : 2U,
+				"Unexpected call count on lcore %u", id);
+	return TEST_SUCCESS;
+}
+
+static int
 test_lcores(void)
 {
 	unsigned int eal_threads_count = 0;
@@ -417,6 +483,9 @@ test_lcores(void)
 		return TEST_FAILED;
 
 	if (test_ctrl_thread() < 0)
+		return TEST_FAILED;
+
+	if (test_remote_launch() < 0)
 		return TEST_FAILED;
 
 	return TEST_SUCCESS;

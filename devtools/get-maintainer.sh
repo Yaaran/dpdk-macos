@@ -5,14 +5,14 @@
 
 # Load config options:
 # - DPDK_GETMAINTAINER_PATH
-. $(dirname $(readlink -f $0))/load-devel-config
+. "$(dirname "$(readlink -f "$0")")/load-devel-config"
 
 options="--no-tree --no-git-fallback"
 options="$options --no-rolestats"
 
 print_usage () {
 	cat <<- END_OF_HELP
-	usage: $(basename $0) <patch>
+	usage: $(basename "$0") <patch>
 
 	The DPDK_GETMAINTAINER_PATH variable should be set to the full path to
 	the get_maintainer.pl script located in Linux kernel sources. Example:
@@ -31,4 +31,4 @@ if [ ! -f "$DPDK_GETMAINTAINER_PATH" ] ||
 	exit 1
 fi
 
-$DPDK_GETMAINTAINER_PATH $options $@
+"$DPDK_GETMAINTAINER_PATH" $options "$@"

@@ -21,6 +21,34 @@ test_eal_fs(void)
 #else
 
 static int
+test_mp_socket_path(void)
+{
+	char dir[UNIX_PATH_MAX], path[UNIX_PATH_MAX];
+	size_t max = sizeof(path) - sizeof("/" MP_SOCKET_FNAME);
+
+	TEST_ASSERT_SUCCESS(eal_mp_socket_path(path, sizeof(path), "run", "123"),
+			"Cannot build secondary socket path");
+	TEST_ASSERT_EQUAL(strcmp(path, "run/" MP_SOCKET_FNAME "_123"), 0,
+			"Unexpected secondary socket path: %s", path);
+
+	memset(dir, 'd', sizeof(dir));
+	dir[max + 1] = '\0';
+	TEST_ASSERT_FAIL(eal_mp_socket_path(path, sizeof(path), dir, ""),
+			"Truncated primary socket path accepted");
+	dir[max] = '\0';
+	TEST_ASSERT_SUCCESS(eal_mp_socket_path(path, sizeof(path), dir, ""),
+			"Maximum primary socket path rejected");
+	TEST_ASSERT_EQUAL(strcmp(path + max, "/" MP_SOCKET_FNAME), 0,
+			"Unexpected primary socket path: %s", path);
+	TEST_ASSERT_FAIL(eal_mp_socket_path(path, sizeof(path), dir, "1"),
+			"Truncated secondary socket path accepted");
+	dir[max - 2] = '\0';
+	TEST_ASSERT_SUCCESS(eal_mp_socket_path(path, sizeof(path), dir, "1"),
+			"Maximum secondary socket path rejected");
+	return TEST_SUCCESS;
+}
+
+static int
 test_parse_sysfs_value(void)
 {
 	char filename[PATH_MAX] = "";
@@ -178,6 +206,8 @@ error:
 static int
 test_eal_fs(void)
 {
+	if (test_mp_socket_path() < 0)
+		return TEST_FAILED;
 	if (test_parse_sysfs_value() < 0)
 		return -1;
 	return 0;

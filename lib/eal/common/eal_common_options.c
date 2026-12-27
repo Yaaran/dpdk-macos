@@ -861,14 +861,38 @@ static int xdigit2val(unsigned char c)
 }
 
 static int
-eal_parse_service_coremask(const char *coremask)
+set_service_lcores(const uint64_t *services)
 {
 	struct rte_config *cfg = rte_eal_get_configuration();
+	unsigned int count = rte_bitset_count_set(services, RTE_MAX_LCORE);
+	ssize_t id;
+
+	if (count == 0)
+		return -1;
+
+	/* Service options select logical workers after any CPU remapping. */
+	RTE_BITSET_FOREACH_SET(id, services, RTE_MAX_LCORE) {
+		if (id == cfg->main_lcore || rte_lcore_is_enabled(id) == 0) {
+			EAL_LOG(ERR, "Service lcore %u is not an enabled worker", (unsigned int)id);
+			return -1;
+		}
+	}
+
+	RTE_BITSET_FOREACH_SET(id, services, RTE_MAX_LCORE) {
+		lcore_config[id].core_role = RTE_LCORE_ROLE_SERVICE;
+		EAL_LOG(DEBUG, "Configured service lcore %u", (unsigned int)id);
+	}
+	cfg->service_lcore_count = count;
+	return 0;
+}
+
+static int
+eal_parse_service_coremask(const char *coremask)
+{
+	RTE_BITSET_DECLARE(services, RTE_MAX_LCORE) = {0};
 	int i, j, idx = 0;
-	unsigned int count = 0;
 	char c;
 	int val;
-	uint32_t taken_lcore_count = 0;
 
 	EAL_LOG(WARNING, "'-s <service-coremask>' is deprecated, and will be removed in a future release.");
 	EAL_LOG(WARNING, "\tUse '-S <service-corelist>' option instead.");
@@ -897,22 +921,12 @@ eal_parse_service_coremask(const char *coremask)
 			return -1;
 		}
 		val = xdigit2val(c);
-		for (j = 0; j < BITS_PER_HEX && idx < RTE_MAX_LCORE;
-				j++, idx++) {
-			if ((1 << j) & val) {
-
-				if (eal_cpu_detected(idx) == 0) {
-					EAL_LOG(ERR,
-						"lcore %u unavailable", idx);
-					return -1;
-				}
-
-				if (cfg->lcore_role[idx] == RTE_LCORE_ROLE_RTE)
-					taken_lcore_count++;
-
-				lcore_config[idx].core_role = RTE_LCORE_ROLE_SERVICE;
-				count++;
-			}
+		for (j = 0; j < BITS_PER_HEX; j++, idx++) {
+			if ((val & (1 << j)) == 0)
+				continue;
+			if (idx >= RTE_MAX_LCORE)
+				return -1;
+			rte_bitset_set(services, idx);
 		}
 	}
 
@@ -920,25 +934,11 @@ eal_parse_service_coremask(const char *coremask)
 		if (coremask[i] != '0')
 			return -1;
 
-	rte_bitset_clear_all(cfg->core_indices, RTE_MAX_LCORE);
-	for (; idx < RTE_MAX_LCORE; idx++)
-		lcore_config[idx].core_index = -1;
-
-	if (count == 0)
-		return -1;
-
-	if (taken_lcore_count != count) {
-		EAL_LOG(WARNING,
-			"Not all service cores are in the coremask. "
-			"Please ensure -c or -l includes service cores");
-	}
-
-	cfg->service_lcore_count = count;
-	return 0;
+	return set_service_lcores(services);
 }
 
 static int
-update_lcore_config(const rte_cpuset_t *cpuset, bool remap, uint16_t remap_base)
+update_lcore_config(const rte_cpuset_t *cpuset, bool remap, unsigned int remap_base)
 {
 	struct rte_config *cfg = rte_eal_get_configuration();
 	unsigned int lcore_id = remap_base;
@@ -1111,112 +1111,59 @@ rte_eal_parse_coremask(const char *coremask, rte_cpuset_t *cpuset, bool limit_ra
 static int
 eal_parse_service_corelist(const char *corelist)
 {
-	struct rte_config *cfg = rte_eal_get_configuration();
-	int i;
-	unsigned count = 0;
-	char *end = NULL;
-	uint32_t min, max, idx;
-	uint32_t taken_lcore_count = 0;
+	RTE_BITSET_DECLARE(services, RTE_MAX_LCORE) = {0};
+	unsigned long first = RTE_MAX_LCORE;
+	char *end;
 
 	if (corelist == NULL)
 		return -1;
 
-	/* Remove all blank characters ahead and after */
-	while (isblank(*corelist))
-		corelist++;
-	i = strlen(corelist);
-	while ((i > 0) && isblank(corelist[i - 1]))
-		i--;
-
-	/* Get list of cores */
-	min = RTE_MAX_LCORE;
 	do {
+		unsigned long id;
+
 		while (isblank(*corelist))
 			corelist++;
-		if (*corelist == '\0')
+		if (!isdigit(*corelist))
 			return -1;
 		errno = 0;
-		idx = strtoul(corelist, &end, 10);
-		if (errno || end == NULL)
-			return -1;
-		if (idx >= RTE_MAX_LCORE)
+		id = strtoul(corelist, &end, 10);
+		if (errno != 0 || id >= RTE_MAX_LCORE)
 			return -1;
 		while (isblank(*end))
 			end++;
 		if (*end == '-') {
-			min = idx;
-		} else if ((*end == ',') || (*end == '\0')) {
-			max = idx;
-			if (min == RTE_MAX_LCORE)
-				min = idx;
-			for (idx = min; idx <= max; idx++) {
-				if (cfg->lcore_role[idx] != RTE_LCORE_ROLE_SERVICE) {
-					if (cfg->lcore_role[idx] == RTE_LCORE_ROLE_RTE)
-						taken_lcore_count++;
-
-					lcore_config[idx].core_role =
-							RTE_LCORE_ROLE_SERVICE;
-					count++;
-				}
-			}
-			min = RTE_MAX_LCORE;
+			if (first != RTE_MAX_LCORE)
+				return -1;
+			first = id;
+		} else if (*end == ',' || *end == '\0') {
+			if (first == RTE_MAX_LCORE)
+				first = id;
+			if (first > id)
+				return -1;
+			for (; first <= id; first++)
+				rte_bitset_set(services, first);
+			first = RTE_MAX_LCORE;
 		} else
 			return -1;
 		corelist = end + 1;
 	} while (*end != '\0');
 
-	if (count == 0)
-		return -1;
-
-	if (taken_lcore_count != count) {
-		EAL_LOG(WARNING,
-			"Not all service cores were in the coremask. "
-			"Please ensure -c or -l includes service cores");
-	}
-
-	/* log the configured service cores for debugging */
-	rte_cpuset_t service_cpuset;
-	CPU_ZERO(&service_cpuset);
-	for (i = 0; i < RTE_MAX_LCORE; i++) {
-		if (lcore_config[i].core_role == RTE_LCORE_ROLE_SERVICE)
-			CPU_SET(i, &service_cpuset);
-	}
-	if (CPU_COUNT(&service_cpuset) > 0) {
-		char *cpuset_str = eal_cpuset_to_str(&service_cpuset);
-		if (cpuset_str != NULL) {
-			EAL_LOG(DEBUG, "Service cores configured: %s", cpuset_str);
-			free(cpuset_str);
-		}
-	}
-
-	return 0;
+	return set_service_lcores(services);
 }
 
-/* Changes the lcore id of the main thread */
+/* Validate the complete value before converting it to an lcore ID. */
 static int
-eal_parse_main_lcore(const char *arg)
+parse_lcore_id(const char *arg, uint32_t *id)
 {
-	char *parsing_end;
-	struct rte_config *cfg = rte_eal_get_configuration();
+	char *end;
+	long value;
 
 	errno = 0;
-	cfg->main_lcore = (uint32_t) strtol(arg, &parsing_end, 0);
-	if (errno || parsing_end[0] != 0)
-		return -1;
-	if (cfg->main_lcore >= RTE_MAX_LCORE)
+	value = strtol(arg, &end, 0);
+	if (errno != 0 || end == arg || *end != '\0' || value < 0 || value >= RTE_MAX_LCORE)
 		return -1;
 
-	/* ensure main core is not used as service core */
-	if (lcore_config[cfg->main_lcore].core_role == RTE_LCORE_ROLE_SERVICE) {
-		EAL_LOG(ERR, "Error: Main lcore is used as a service core");
-		return -1;
-	}
-	/* check that we have the core recorded in the core list */
-	if (cfg->lcore_role[cfg->main_lcore] != RTE_LCORE_ROLE_RTE) {
-		EAL_LOG(ERR, "Error: Main lcore is not enabled for DPDK");
-		return -1;
-	}
-
+	*id = value;
 	return 0;
 }
 
@@ -1231,7 +1178,7 @@ eal_parse_main_lcore(const char *arg)
 static int
 eal_parse_set(const char *input, rte_cpuset_t *set)
 {
-	unsigned idx;
+	unsigned long idx;
 	const char *str = input;
 	char *end = NULL;
 	unsigned min, max;
@@ -1295,7 +1242,7 @@ eal_parse_set(const char *input, rte_cpuset_t *set)
 	if (*str == '\0')
 		return -1;
 
-	min = RTE_MAX_LCORE;
+	min = CPU_SETSIZE;
 	do {
 
 		/* go ahead to the first digit */
@@ -1314,19 +1261,19 @@ eal_parse_set(const char *input, rte_cpuset_t *set)
 		while (isblank(*end))
 			end++;
 		if (*end == '-') {
-			if (min == RTE_MAX_LCORE)
+			if (min == CPU_SETSIZE)
 				min = idx;
 			else /* avoid continuous '-' */
 				return -1;
 		} else if ((*end == ',') || (*end == ')')) {
 			max = idx;
-			if (min == RTE_MAX_LCORE)
+			if (min == CPU_SETSIZE)
 				min = idx;
 			for (idx = RTE_MIN(min, max);
 			     idx <= RTE_MAX(min, max); idx++)
 				CPU_SET(idx, set);
 
-			min = RTE_MAX_LCORE;
+			min = CPU_SETSIZE;
 		} else
 			return -1;
 
@@ -1383,11 +1330,9 @@ eal_parse_lcores(const char *lcores)
 	unsigned int set_count;
 	unsigned idx = 0;
 	unsigned count = 0;
-	const char *lcore_start = NULL;
 	const char *end = NULL;
 	int offset;
 	rte_cpuset_t cpuset;
-	int lflags;
 	int ret = -1;
 
 	if (lcores == NULL)
@@ -1409,53 +1354,30 @@ eal_parse_lcores(const char *lcores)
 
 	/* Get list of cores */
 	do {
+		bool single_cpu = false;
+
 		while (isblank(*lcores))
 			lcores++;
-		if (*lcores == '\0')
+
+		/* Require the separator immediately after the parsed set and blanks. */
+		offset = eal_parse_set(lcores, &lcore_set);
+		if (offset < 0)
 			goto err;
+		end = lcores + offset;
 
-		lflags = 0;
-
-		/* record lcore_set start point */
-		lcore_start = lcores;
-
-		/* go across a complete bracket */
-		if (*lcore_start == '(') {
-			lcores += strcspn(lcores, ")");
-			if (*lcores++ == '\0')
-				goto err;
-		}
-
-		/* scan the separator '@', ','(next) or '\0'(finish) */
-		lcores += strcspn(lcores, "@,");
-
-		if (*lcores == '@') {
-			/* explicit assign cpuset and update the end cursor */
-			offset = eal_parse_set(lcores + 1, &cpuset);
+		if (*end == '@') {
+			offset = eal_parse_set(end + 1, &cpuset);
 			if (offset < 0)
 				goto err;
-			end = lcores + 1 + offset;
-		} else { /* ',' or '\0' */
-			/* haven't given cpuset, current loop done */
-			end = lcores;
-
-			/* go back to check <number>-<number> */
-			offset = strcspn(lcore_start, "(-");
-			if (offset < (end - lcore_start) &&
-			    *(lcore_start + offset) != '(')
-				lflags = 1;
+			end += 1 + offset;
+		} else {
+			/* An ungrouped range maps each lcore to its own CPU. */
+			single_cpu = *lcores != '(' && memchr(lcores, '-', offset) != NULL;
+			rte_memcpy(&cpuset, &lcore_set, sizeof(cpuset));
 		}
 
 		if (*end != ',' && *end != '\0')
 			goto err;
-
-		/* parse lcore_set from start point */
-		if (eal_parse_set(lcore_start, &lcore_set) < 0)
-			goto err;
-
-		/* without '@', by default using lcore_set as cpuset */
-		if (*lcores != '@')
-			rte_memcpy(&cpuset, &lcore_set, sizeof(cpuset));
 
 		set_count = CPU_COUNT(&lcore_set);
 		/* start to update lcore_set */
@@ -1471,7 +1393,7 @@ eal_parse_lcores(const char *lcores)
 				count++;
 			}
 
-			if (lflags) {
+			if (single_cpu) {
 				CPU_ZERO(&cpuset);
 				CPU_SET(idx, &cpuset);
 			}
@@ -2083,7 +2005,7 @@ eal_parse_args(void)
 	struct rte_config *rte_cfg = rte_eal_get_configuration();
 	bool remap_lcores = (args.remap_lcore_ids != NULL);
 	struct arg_list_elem *arg;
-	uint16_t lcore_id_base = 0;
+	uint32_t lcore_id_base = 0;
 
 	/* print version before anything else */
 	/* since message is explicitly requested by user, we write message
@@ -2120,14 +2042,10 @@ eal_parse_args(void)
 		if (eal_plugin_add(arg->arg, true) < 0)
 			return -1;
 
-	if (remap_lcores && args.remap_lcore_ids != (void *)1) {
-		char *endp;
-		errno = 0;
-		lcore_id_base = (uint16_t)strtoul(args.remap_lcore_ids, &endp, 0);
-		if (errno != 0 || lcore_id_base >= RTE_MAX_LCORE || *endp != '\0') {
-			EAL_LOG(ERR, "invalid lcore base id: %s", args.remap_lcore_ids);
-			return -1;
-		}
+	if (remap_lcores && args.remap_lcore_ids != (void *)1 &&
+			parse_lcore_id(args.remap_lcore_ids, &lcore_id_base) < 0) {
+		EAL_LOG(ERR, "invalid lcore base id: %s", args.remap_lcore_ids);
+		return -1;
 	}
 
 	/* parse the core list arguments */
@@ -2190,6 +2108,20 @@ eal_parse_args(void)
 		}
 	}
 
+	if (args.main_lcore != NULL) {
+		if (parse_lcore_id(args.main_lcore, &rte_cfg->main_lcore) < 0) {
+			EAL_LOG(ERR, "invalid main lcore id: %s", args.main_lcore);
+			return -1;
+		}
+	} else {
+		/* default main lcore is the first one */
+		rte_cfg->main_lcore = rte_get_next_lcore(-1, 0, 0);
+	}
+	if (rte_lcore_is_enabled(rte_cfg->main_lcore) == 0) {
+		EAL_LOG(ERR, "Main lcore is not enabled for DPDK");
+		return -1;
+	}
+
 	/* service core options */
 	if (args.service_coremask != NULL) {
 		if (eal_parse_service_coremask(args.service_coremask) < 0) {
@@ -2201,17 +2133,6 @@ eal_parse_args(void)
 		if (eal_parse_service_corelist(args.service_corelist) < 0) {
 			EAL_LOG(ERR, "invalid service core list: '%s'",
 					args.service_corelist);
-			return -1;
-		}
-	}
-	if (args.main_lcore != NULL) {
-		if (eal_parse_main_lcore(args.main_lcore) < 0)
-			return -1;
-	} else {
-		/* default main lcore is the first one */
-		rte_cfg->main_lcore = rte_get_next_lcore(-1, 0, 0);
-		if (rte_cfg->main_lcore >= RTE_MAX_LCORE) {
-			EAL_LOG(ERR, "Main lcore is not enabled for DPDK");
 			return -1;
 		}
 	}

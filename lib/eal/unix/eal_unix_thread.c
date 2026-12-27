@@ -10,18 +10,24 @@
 #include "eal_private.h"
 
 int
-eal_thread_wake_worker(unsigned int worker_id)
+eal_thread_send_command(unsigned int worker_id)
 {
 	int m2w = lcore_config[worker_id].pipe_main2worker[1];
-	int w2m = lcore_config[worker_id].pipe_worker2main[0];
 	char c = 0;
 	int n;
 
 	do {
 		n = write(m2w, &c, 1);
 	} while (n == 0 || (n < 0 && errno == EINTR));
-	if (n < 0)
-		return -EPIPE;
+	return n < 0 ? -EPIPE : 0;
+}
+
+int
+eal_thread_wait_ack(unsigned int worker_id)
+{
+	int w2m = lcore_config[worker_id].pipe_worker2main[0];
+	char c;
+	int n;
 
 	do {
 		n = read(w2m, &c, 1);

@@ -156,6 +156,7 @@ __rte_noreturn uint32_t
 eal_thread_loop(void *arg)
 {
 	unsigned int lcore_id = (uintptr_t)arg;
+	struct lcore_config *lc = &lcore_config[lcore_id];
 	char cpuset[RTE_CPU_AFFINITY_STR_LEN];
 	int ret;
 
@@ -170,44 +171,35 @@ eal_thread_loop(void *arg)
 
 	/* read on our pipe to get commands */
 	while (1) {
-		lcore_function_t *f;
-		void *fct_arg;
-
 		eal_thread_wait_command();
 
 		/* Set the state to 'RUNNING'. Use release order
 		 * since 'state' variable is used as the guard variable.
 		 */
-		rte_atomic_store_explicit(&lcore_config[lcore_id].state, RUNNING,
-			rte_memory_order_release);
+		rte_atomic_store_explicit(&lc->state, RUNNING, rte_memory_order_release);
 
 		eal_thread_ack_command();
 
-		/* Load 'f' with acquire order to ensure that
-		 * the memory operations from the main thread
-		 * are accessed only after update to 'f' is visible.
-		 * Wait till the update to 'f' is visible to the worker.
+		/* The main lcore publishes the function and argument only after
+		 * every requested worker has acknowledged. A cancelled launch
+		 * leaves the result of the previous call intact.
 		 */
-		while ((f = rte_atomic_load_explicit(&lcore_config[lcore_id].f,
-				rte_memory_order_acquire)) == NULL)
+		while (!rte_atomic_load_explicit(&lc->job_ready, rte_memory_order_acquire))
 			rte_pause();
-
-		rte_eal_trace_thread_lcore_running(lcore_id, f);
-
-		/* call the function and store the return value */
-		fct_arg = lcore_config[lcore_id].arg;
-		ret = f(fct_arg);
-		lcore_config[lcore_id].ret = ret;
-		lcore_config[lcore_id].f = NULL;
-		lcore_config[lcore_id].arg = NULL;
+		if (lc->f != NULL) {
+			rte_eal_trace_thread_lcore_running(lcore_id, lc->f);
+			lc->ret = lc->f(lc->arg);
+			lc->f = NULL;
+			lc->arg = NULL;
+		}
+		rte_atomic_store_explicit(&lc->job_ready, false, rte_memory_order_relaxed);
 
 		/* Store the state with release order to ensure that
 		 * the memory operations from the worker thread
 		 * are completed before the state is updated.
 		 * Use 'state' as the guard variable.
 		 */
-		rte_atomic_store_explicit(&lcore_config[lcore_id].state, WAIT,
-			rte_memory_order_release);
+		rte_atomic_store_explicit(&lc->state, WAIT, rte_memory_order_release);
 
 		rte_eal_trace_thread_lcore_stopped(lcore_id);
 	}
@@ -309,7 +301,8 @@ rte_thread_create_control(rte_thread_t *thread, const char *name,
 		rte_thread_join(*thread, NULL);
 	}
 
-	ret = params->ret;
+	/* The affinity API returns a positive error number. */
+	ret = -params->ret;
 	free(params);
 
 	return ret;

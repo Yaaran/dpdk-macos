@@ -17,13 +17,8 @@
 #include <rte_string_fns.h> /* strlcpy */
 #include <rte_devargs.h>
 #include <rte_eal.h>
-
-#ifdef RTE_LIB_PDUMP
-#ifdef RTE_NET_RING
-#include <rte_thread.h>
-#include "test_pdump.h"
-#endif
-#endif
+#include <rte_errno.h>
+#include <rte_lcore.h>
 
 #include "test.h"
 #include "process.h"
@@ -32,13 +27,48 @@
 #define PREFIX_DRIVER_PATH "--driver-path="
 
 static int
+mp_probe(const struct rte_mp_msg *msg __rte_unused, const void *peer __rte_unused)
+{
+	return 0;
+}
+
+int
+check_mp_support(void)
+{
+	if (rte_eal_has_hugepages() == 0)
+		return TEST_SKIPPED;
+	/* A secondary cannot join a primary using --no-shconf or --in-memory. */
+	if (rte_mp_action_register("test_mp_probe", mp_probe) != 0)
+		return rte_errno == ENOTSUP ? TEST_SKIPPED : TEST_FAILED;
+	rte_mp_action_unregister("test_mp_probe");
+	return TEST_SUCCESS;
+}
+
+int
+process_lcore_arg(unsigned int lcore, char *buf, size_t len)
+{
+	rte_cpuset_t cpus = rte_lcore_cpuset(lcore);
+	unsigned int cpu;
+	int ret;
+
+	/* A remapped lcore ID need not be a valid CPU number. */
+	for (cpu = 0; cpu < CPU_SETSIZE; cpu++)
+		if (CPU_ISSET(cpu, &cpus))
+			break;
+	if (cpu == CPU_SETSIZE)
+		return TEST_FAILED;
+	ret = snprintf(buf, len, "%u@%u", lcore, cpu);
+	return ret < 0 || (size_t)ret >= len ? TEST_FAILED : TEST_SUCCESS;
+}
+
+static int
 add_parameter_allow(char **argv, int max_capacity)
 {
 	struct rte_devargs *devargs;
 	int count = 0;
 
 	RTE_EAL_DEVARGS_FOREACH(NULL, devargs) {
-		if (strlen(devargs->name) == 0)
+		if (devargs->type != RTE_DEVTYPE_ALLOWED || devargs->name[0] == '\0')
 			continue;
 
 		if (devargs->data == NULL || strlen(devargs->data) == 0) {
@@ -77,26 +107,31 @@ add_parameter_driver_path(char **argv, int max_capacity)
 int
 process_dup(const char *const argv[], int numargs, const char *env_value)
 {
-	int num = 0;
+	int num;
 	char **argv_cpy;
+	char no_pci_arg[] = "--no-pci";
+	bool no_pci = false;
+	pid_t pid;
 	int allow_num;
 	int driver_path_num;
 	int argv_num;
 	int i, status;
-#ifdef RTE_LIB_PDUMP
-#ifdef RTE_NET_RING
-	rte_thread_t thread;
-	int rc;
-#endif
-#endif
 
-	pid_t pid = fork();
+#ifdef RTE_EXEC_ENV_DARWIN
+	/* A test run without PCI must not probe PCIPass devices in a child. */
+	no_pci = rte_eal_has_pci() == 0;
+	for (i = 0; i < numargs && no_pci; i++)
+		if (strcmp(argv[i], no_pci_arg) == 0)
+			no_pci = false;
+#endif
+	fflush(stdout);
+	pid = fork();
 	if (pid < 0)
 		return -1;
 	else if (pid == 0) {
 		allow_num = rte_devargs_type_count(RTE_DEVTYPE_ALLOWED);
 		driver_path_num = rte_eal_driver_path_count(true);
-		argv_num = numargs + allow_num + driver_path_num + 1;
+		argv_num = numargs + allow_num + driver_path_num + no_pci + 1;
 		argv_cpy = calloc(argv_num, sizeof(char *));
 		if (!argv_cpy)
 			rte_panic("Memory allocation failed\n");
@@ -107,9 +142,11 @@ process_dup(const char *const argv[], int numargs, const char *env_value)
 			if (argv_cpy[i] == NULL)
 				rte_panic("Error dup args\n");
 		}
+		num = numargs;
+		if (no_pci)
+			argv_cpy[num++] = no_pci_arg;
 		if (allow_num > 0)
-			num = add_parameter_allow(&argv_cpy[i], allow_num);
-		num += numargs;
+			num += add_parameter_allow(&argv_cpy[num], allow_num);
 
 		if (driver_path_num > 0) {
 			int added = add_parameter_driver_path(&argv_cpy[num], driver_path_num);
@@ -177,39 +214,22 @@ process_dup(const char *const argv[], int numargs, const char *env_value)
 		if (execv(argv_cpy[0], argv_cpy) < 0)
 			rte_panic("Cannot exec: %s\n", strerror(errno));
 	}
-	/* parent process does a wait */
-#ifdef RTE_LIB_PDUMP
-#ifdef RTE_NET_RING
-	if ((strcmp(env_value, "run_pdump_server_tests") == 0)) {
-		rc = rte_thread_create(&thread, NULL, send_pkts, NULL);
-		if (rc != 0) {
-			rte_panic("Cannot start send pkts thread: %s\n",
-				  strerror(rc));
+	while (waitpid(pid, &status, 0) < 0) {
+		if (errno != EINTR) {
+			status = -1;
+			break;
 		}
 	}
-#endif
-#endif
-
-	while (wait(&status) != pid)
-		;
-#ifdef RTE_LIB_PDUMP
-#ifdef RTE_NET_RING
-	if ((strcmp(env_value, "run_pdump_server_tests") == 0)) {
-		flag_for_send_pkts = 0;
-		rte_thread_join(thread, NULL);
-	}
-#endif
-#endif
 	return status;
 }
 
-#ifndef RTE_EXEC_ENV_LINUX
+#if !defined(RTE_EXEC_ENV_LINUX) && !defined(RTE_EXEC_ENV_DARWIN)
 const char *
 file_prefix_arg(void)
 {
 	return "";
 }
-#else /* RTE_EXEC_ENV_LINUX */
+#else
 char *
 get_current_prefix(char *prefix, int size)
 {
@@ -228,4 +248,4 @@ file_prefix_arg(void)
 			get_current_prefix(tmp, sizeof(tmp)));
 	return prefix;
 }
-#endif /* RTE_EXEC_ENV_LINUX */
+#endif

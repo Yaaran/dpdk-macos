@@ -27,9 +27,6 @@ extern cmdline_parse_ctx_t main_ctx[];
 #endif
 
 #include "test.h"
-#ifdef RTE_LIB_PDUMP
-#include "test_pdump.h"
-#endif
 
 #define RTE_LOGTYPE_APP RTE_LOGTYPE_USER1
 
@@ -62,14 +59,20 @@ do_recursive_call(void)
 	} actions[] =  {
 #ifndef RTE_EXEC_ENV_WINDOWS
 			{ "run_secondary_instances", test_mp_secondary },
+			{ "test_service_lcore_indices", test_service_lcore_indices },
+			{ "test_service_flags", no_action },
+#ifdef RTE_NET_PCAP
+			{ "test_pcap_secondary", test_pcap_secondary },
+#endif
 #endif
 #ifdef RTE_LIB_PDUMP
 #ifdef RTE_NET_RING
-			{ "run_pdump_server_tests", test_pdump },
+			{ "test_pdump_secondary", test_pdump_secondary },
 #endif
 #endif
 			{ "test_missing_c_flag", no_action },
 			{ "test_main_lcore_flag", no_action },
+			{ "test_lcore_limits", no_action },
 			{ "test_invalid_n_flag", no_action },
 			{ "test_no_hpet_flag", no_action },
 			{ "test_allow_flag", no_action },
@@ -113,44 +116,49 @@ int
 main(int argc, char **argv)
 {
 	struct cmdline *cl;
-	char **tests = alloca(sizeof(char *) * argc); /* store an array of tests to run */
+	char **tests;
+	char **all_argv = NULL;
+	char *params = NULL;
+	char *skip_list = NULL;
+	const char *extra_args = getenv("DPDK_TEST_PARAMS");
 	int test_count = 0;
 	int i;
-	char *extra_args;
 	int ret;
 
-	extra_args = getenv("DPDK_TEST_PARAMS");
-	if (extra_args != NULL && strlen(extra_args) > 0) {
-		char **all_argv;
-		char *eargv[MAX_EXTRA_ARGS];
-		int all_argc;
-		int eargc;
-		int i;
+	/* Recursive tests supply their own EAL options to process_dup(). */
+	recursive_call = getenv(RECURSIVE_ENV_VAR);
+	if (recursive_call == NULL && extra_args != NULL && extra_args[0] != '\0') {
+		char *arg, *saveptr;
+		int extra = 0;
 
 		RTE_LOG(INFO, APP, "Using additional DPDK_TEST_PARAMS: '%s'\n",
 				extra_args);
-		eargc = rte_strsplit(extra_args, strlen(extra_args),
-				eargv, MAX_EXTRA_ARGS, ' ');
-
-		/* merge argc/argv and the environment args */
-		all_argc = argc + eargc;
-		all_argv = malloc(sizeof(*all_argv) * (all_argc + 1));
-		if (all_argv == NULL) {
+		params = strdup(extra_args);
+		all_argv = calloc((size_t)argc + MAX_EXTRA_ARGS + 1, sizeof(*all_argv));
+		if (params == NULL || all_argv == NULL) {
 			ret = -1;
-			goto out;
+			goto free_args;
 		}
 
-		for (i = 0; i < argc; i++)
+		/* Append EAL options before the separator and keep the test names. */
+		for (i = 0; i < argc && strcmp(argv[i], "--") != 0; i++)
 			all_argv[i] = argv[i];
-		for (i = 0; i < eargc; i++)
-			all_argv[argc + i] = eargv[i];
-		all_argv[all_argc] = NULL;
+		for (arg = strtok_r(params, " \t\r\n", &saveptr); arg != NULL;
+				arg = strtok_r(NULL, " \t\r\n", &saveptr)) {
+			if (extra == MAX_EXTRA_ARGS) {
+				RTE_LOG(ERR, APP, "Too many arguments in DPDK_TEST_PARAMS\n");
+				ret = -1;
+				goto free_args;
+			}
+			all_argv[i + extra++] = arg;
+		}
+		for (; i < argc; i++)
+			all_argv[i + extra] = argv[i];
+		argc += extra;
+		argv = all_argv;
+	}
 
-		/* call eal_init with combined args */
-		ret = rte_eal_init(all_argc, all_argv);
-		free(all_argv);
-	} else
-		ret = rte_eal_init(argc, argv);
+	ret = rte_eal_init(argc, argv);
 	if (ret < 0) {
 		printf("Error with EAL initialization, ret = %d\n", ret);
 		ret = -1;
@@ -167,7 +175,6 @@ main(int argc, char **argv)
 		goto out;
 	}
 
-	recursive_call = getenv(RECURSIVE_ENV_VAR);
 	if (recursive_call != NULL) {
 		ret = do_recursive_call();
 		goto out;
@@ -182,6 +189,8 @@ main(int argc, char **argv)
 
 	char *dpdk_test = getenv("DPDK_TEST");
 
+	/* One optional environment test plus the remaining arguments after argv[0]. */
+	tests = alloca(sizeof(*tests) * argc);
 	if (dpdk_test && strlen(dpdk_test) > 0)
 		tests[test_count++] = dpdk_test;
 	for (i = 1; i < argc; i++)
@@ -189,24 +198,22 @@ main(int argc, char **argv)
 
 	if (test_count > 0) {
 		char buf[1024];
-		char *dpdk_test_skip = getenv("DPDK_TEST_SKIP");
+		const char *dpdk_test_skip = getenv("DPDK_TEST_SKIP");
 		char *skip_tests[128] = {0};
 		size_t n_skip_tests = 0;
 
 		if (dpdk_test_skip != NULL && strlen(dpdk_test_skip) > 0) {
 			int split_ret;
-			char *dpdk_test_skip_cp = strdup(dpdk_test_skip);
-			if (dpdk_test_skip_cp == NULL) {
+
+			skip_list = strdup(dpdk_test_skip);
+			if (skip_list == NULL) {
 				ret = -1;
 				goto out;
 			}
-			dpdk_test_skip = dpdk_test_skip_cp;
-			split_ret = rte_strsplit(dpdk_test_skip, strlen(dpdk_test_skip),
+			split_ret = rte_strsplit(skip_list, strlen(skip_list),
 					skip_tests, RTE_DIM(skip_tests), ',');
 			if (split_ret > 0)
 				n_skip_tests = split_ret;
-			else
-				free(dpdk_test_skip);
 		}
 
 		cl = cmdline_new(main_ctx, "RTE>>", 0, 1);
@@ -239,9 +246,6 @@ end_of_cmd:
 			if (ret != 0 && ret != TEST_SKIPPED)
 				break;
 		}
-		if (n_skip_tests > 0)
-			free(dpdk_test_skip);
-
 		cmdline_free(cl);
 		goto out;
 	} else {
@@ -258,6 +262,7 @@ end_of_cmd:
 	ret = 0;
 
 out:
+	free(skip_list);
 	if (recursive_call != NULL)
 		printf("Cleaning up %s recursive instance\n", argv[0]);
 #ifdef RTE_LIB_TIMER
@@ -266,6 +271,9 @@ out:
 	rte_eal_cleanup();
 	if (recursive_call != NULL)
 		printf("%s recursive instance returning %d\n", argv[0], ret);
+free_args:
+	free(all_argv);
+	free(params);
 	return ret;
 }
 

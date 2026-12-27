@@ -82,10 +82,23 @@ foreach suite:test_suites
             asan = params[2] == 'ASAN_OK'
 
             test_args = []
+            test_timeout = timeout_seconds_fast
             if nohuge
                 test_args += test_no_huge_args
-            elif not has_hugepage
+            elif not has_hugepage and not is_darwin
                 continue  # skip this test
+            elif test_name == 'pcap_mp_autotest'
+                if is_windows
+                    continue
+                endif
+                test_args += ['--no-pci', '--no-telemetry', '-m', '64']
+            elif is_darwin
+                # Darwin backs the dynamic heap with POSIX shared memory.
+                # --no-huge would disable both heap growth and secondary attachment.
+                test_args += ['--no-pci', '--no-telemetry']
+                # Workers cannot be pinned on macOS. Contended timer lists,
+                # rings and locks can exceed 10s when all lcores participate.
+                test_timeout = 60
             endif
             if not asan and get_option('b_sanitize').contains('address')
                 continue  # skip this test
@@ -97,7 +110,7 @@ foreach suite:test_suites
             # use unique file-prefix to allow parallel runs
             file_prefix = []
             trace_prefix = []
-            if is_linux
+            if is_linux or (is_darwin and not nohuge)
                 file_prefix = ['--file-prefix=' + test_name.underscorify()]
                 trace_prefix = [file_prefix[0] + '_with_traces']
             endif
@@ -105,7 +118,7 @@ foreach suite:test_suites
             test(test_name, dpdk_test,
                 args : test_args + file_prefix,
                 env: ['DPDK_TEST=' + test_name],
-                timeout : timeout_seconds_fast,
+                timeout : test_timeout,
                 is_parallel : false,
                 suite : 'fast-tests')
             if not is_windows and test_name == 'trace_autotest'

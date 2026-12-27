@@ -3,12 +3,21 @@
  * Copyright(c) 2014 6WIND S.A.
  */
 
+#include <inttypes.h>
 #include <stdio.h>
 
 #include "test.h"
 
 #include <string.h>
 #include <stdarg.h>
+
+#ifndef RTE_EXEC_ENV_WINDOWS
+#include <sys/wait.h>
+
+#include <rte_service.h>
+
+#include "process.h"
+#endif
 
 #ifndef RTE_EXEC_ENV_LINUX
 static int
@@ -111,15 +120,12 @@ test_pagesz_mem_flags(void)
 #include <dirent.h>
 #include <sys/file.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <limits.h>
 #include <fcntl.h>
 
 #include <rte_lcore.h>
 #include <rte_debug.h>
 #include <rte_string_fns.h>
-
-#include "process.h"
 
 #define DEFAULT_MEM_SIZE "18"
 #define mp_flag "--proc-type=secondary"
@@ -1858,8 +1864,143 @@ test_memory_flags(void)
 	return 0;
 }
 
-#endif /* !RTE_EXEC_ENV_WINDOWS */
+#endif /* RTE_EXEC_ENV_LINUX */
 
+#ifndef RTE_EXEC_ENV_WINDOWS
+int
+test_service_lcore_indices(void)
+{
+	uint32_t id;
+
+	TEST_ASSERT_EQUAL(rte_service_lcore_list(&id, 1), 1, "Expected one service lcore");
+	TEST_ASSERT_EQUAL(id, 1, "Unexpected service lcore");
+	TEST_ASSERT_EQUAL(rte_get_main_lcore(), 4, "Unexpected main lcore");
+	TEST_ASSERT_EQUAL(rte_lcore_index(1), 0, "Service lcore index changed");
+	TEST_ASSERT_EQUAL(rte_lcore_index(4), 1, "Main lcore index changed");
+	return TEST_SUCCESS;
+}
+#endif
+
+static int
+test_service_flags(void)
+{
+#ifdef RTE_EXEC_ENV_WINDOWS
+	return TEST_SKIPPED;
+#else
+	static const struct {
+		const char *option;
+		const char *value;
+		const char *main_lcore;
+		bool valid;
+	} cases[] = {
+		{"-S", " 1, 1 - 1 ", "--main-lcore=4", true},
+		{"-s", "0x2", "--main-lcore=4", true},
+		{"-S", "4", "--main-lcore=4", false},
+		{"-S", "1", NULL, false}, /* implicit main */
+		{"-s", "2", NULL, false},
+		{"-S", "2", NULL, false}, /* disabled */
+		{"-s", "4", NULL, false},
+		{"-S", "4294967300", NULL, false},
+		{"-S", "4,4-2", NULL, false},
+		{"-S", "4-4-4", NULL, false},
+		{"-S", "4,", NULL, false},
+		{"-S", "+4", NULL, false},
+		{"-S", "4-", NULL, false},
+	};
+	unsigned int worker = rte_get_next_lcore(-1, 1, 0);
+	char main_map[32], worker_map[32], mapping[68];
+
+	if (worker == RTE_MAX_LCORE || RTE_MAX_LCORE <= 4)
+		return TEST_SKIPPED;
+
+	/* Use two available CPUs even when the parent uses remapped lcore IDs. */
+	TEST_ASSERT_SUCCESS(process_lcore_arg(rte_get_main_lcore(), main_map, sizeof(main_map)),
+			"Missing main CPU");
+	TEST_ASSERT_SUCCESS(process_lcore_arg(worker, worker_map, sizeof(worker_map)),
+			"Missing worker CPU");
+	snprintf(mapping, sizeof(mapping), "1%s,4%s",
+			strchr(worker_map, '@'), strchr(main_map, '@'));
+
+	for (unsigned int i = 0; i < RTE_DIM(cases); i++) {
+		const char * const argv[] = {
+			prgname, "--no-pci", "--no-telemetry", "--no-huge", "--no-shconf",
+			"--lcores", mapping, cases[i].option, cases[i].value, cases[i].main_lcore,
+		};
+		int argc = RTE_DIM(argv) - (cases[i].main_lcore == NULL);
+		int status;
+
+		if (cases[i].valid) {
+			status = process_dup(argv, argc, "test_service_lcore_indices");
+			TEST_ASSERT_SUCCESS(status, "Invalid service lcore indices in case %u", i);
+			continue;
+		}
+		status = process_dup(argv, argc, __func__);
+		TEST_ASSERT(status >= 0 && WIFEXITED(status), "Child failed in case %u", i);
+		TEST_ASSERT_EQUAL(WEXITSTATUS(status), (uint8_t)TEST_FAILED,
+				"Unexpected result for %s %s", cases[i].option, cases[i].value);
+	}
+	return TEST_SUCCESS;
+#endif
+}
+
+static int
+test_lcore_limits(void)
+{
+#ifdef RTE_EXEC_ENV_WINDOWS
+	return TEST_SKIPPED;
+#else
+	char parent[32], single[48], group[48], range[64], high[48];
+	char grouped[48], trailing[48], adjacent[48];
+	const char *cpu;
+
+	TEST_ASSERT_SUCCESS(process_lcore_arg(rte_get_main_lcore(), parent, sizeof(parent)),
+			"Missing main CPU");
+	cpu = strchr(parent, '@') + 1;
+	snprintf(single, sizeof(single), "0@%s", cpu);
+	snprintf(high, sizeof(high), "4294967296@%s", cpu);
+	snprintf(group, sizeof(group), "(4294967296)@%s", cpu);
+	snprintf(range, sizeof(range), "0@%s-%" PRIu64, cpu,
+			RTE_BIT64(32) + strtoul(cpu, NULL, 10));
+	snprintf(grouped, sizeof(grouped), "(0)  @ (%s) ", cpu);
+	snprintf(trailing, sizeof(trailing), "(0)1@%s", cpu);
+	snprintf(adjacent, sizeof(adjacent), "(0)(0)@%s", cpu);
+
+	const struct {
+		const char *lcores;
+		const char *option;
+		bool valid;
+	} options[] = {
+		{single, "--main-lcore=0", true},
+		{cpu, "-R=0", true},
+		{grouped, "--main-lcore=0", true},
+		{single, "--main-lcore=4294967296", false},
+		{cpu, "-R=65536", false},
+		{high, "--main-lcore=0", false},
+		{group, "--main-lcore=0", false},
+		{range, "--main-lcore=0", false},
+		{trailing, "--main-lcore=0", false},
+		{adjacent, "--main-lcore=0", false},
+	};
+	for (unsigned int i = 0; i < RTE_DIM(options); i++) {
+		const char * const argv[] = {
+			prgname, "--no-pci", "--no-telemetry", "--no-huge", "--no-shconf",
+			"--lcores", options[i].lcores, options[i].option,
+		};
+		int status = process_dup(argv, RTE_DIM(argv), __func__);
+
+		TEST_ASSERT(status >= 0 && WIFEXITED(status), "Child failed in case %u", i);
+		if (options[i].valid)
+			TEST_ASSERT_SUCCESS(status, "Failed valid lcore selection in case %u", i);
+		else
+			TEST_ASSERT_EQUAL(WEXITSTATUS(status), (uint8_t)TEST_FAILED,
+					"Accepted invalid lcore selection in case %u", i);
+	}
+	return TEST_SUCCESS;
+#endif
+}
+
+REGISTER_FAST_TEST(eal_flags_lcore_autotest, NOHUGE_OK, ASAN_SKIP, test_lcore_limits);
+REGISTER_FAST_TEST(eal_flags_service_autotest, NOHUGE_OK, ASAN_SKIP, test_service_flags);
 REGISTER_FAST_TEST(eal_flags_c_opt_autotest, NOHUGE_SKIP, ASAN_SKIP, test_missing_c_flag);
 REGISTER_FAST_TEST(eal_flags_main_opt_autotest, NOHUGE_SKIP, ASAN_SKIP, test_main_lcore_flag);
 REGISTER_FAST_TEST(eal_flags_n_opt_autotest, NOHUGE_SKIP, ASAN_SKIP, test_invalid_n_flag);

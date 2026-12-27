@@ -15,6 +15,30 @@
 #define NUM_MBUF 1024
 #define MBUF_CACHE_SIZE 256
 
+static int
+ethdev_api_mtu_overflow(void)
+{
+	/* The low 16 bits alone would describe an ordinary Ethernet MTU. */
+	const struct rte_eth_conf conf = { .rxmode.mtu = UINT16_MAX + 1U + RTE_ETHER_MTU };
+	uint16_t port_id;
+
+	if (rte_eth_dev_count_avail() == 0)
+		return TEST_SKIPPED;
+
+	RTE_ETH_FOREACH_DEV(port_id) {
+		uint16_t before, after;
+
+		TEST_ASSERT_SUCCESS(rte_eth_dev_get_mtu(port_id, &before),
+				"Cannot read MTU on port %u", port_id);
+		TEST_ASSERT_EQUAL(rte_eth_dev_configure(port_id, 1, 1, &conf), -EINVAL,
+				"Port %u did not reject MTU %u", port_id, conf.rxmode.mtu);
+		TEST_ASSERT_SUCCESS(rte_eth_dev_get_mtu(port_id, &after),
+				"Cannot read MTU on port %u after rejection", port_id);
+		TEST_ASSERT_EQUAL(after, before, "Port %u changed MTU after rejection", port_id);
+	}
+	return TEST_SUCCESS;
+}
+
 static int32_t
 ethdev_api_queue_status(void)
 {
@@ -167,6 +191,7 @@ static struct unit_test_suite ethdev_api_testsuite = {
 	.setup = NULL,
 	.teardown = NULL,
 	.unit_test_cases = {
+		TEST_CASE(ethdev_api_mtu_overflow),
 		TEST_CASE(ethdev_api_queue_status),
 		/* TODO: Add deferred_start queue status test */
 		TEST_CASES_END() /**< NULL terminate unit test array */

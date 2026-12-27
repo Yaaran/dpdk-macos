@@ -113,7 +113,7 @@
 #define RTE_LOGTYPE_TESTTIMER RTE_LOGTYPE_USER3
 
 static volatile uint64_t end_time;
-static volatile int test_failed;
+static bool test_failed;
 
 struct mytimerinfo {
 	struct rte_timer tim;
@@ -200,8 +200,12 @@ timer_stress_main_loop(__rte_unused void *arg)
 	return 0;
 }
 
-/* Need to synchronize worker lcores through multiple steps. */
-enum { WORKER_WAITING = 1, WORKER_RUN_SIGNAL, WORKER_RUNNING, WORKER_FINISHED };
+/*
+ * The main lcore publishes the timers and test_failed with each run signal.
+ * Wait only for completion: a worker can finish before the main lcore
+ * observes it running, particularly when setup fails.
+ */
+enum { WORKER_WAITING = 1, WORKER_RUN_SIGNAL, WORKER_FINISHED };
 static RTE_ATOMIC(uint16_t) lcore_state[RTE_MAX_LCORE];
 
 static void
@@ -224,10 +228,6 @@ main_start_workers(void)
 		rte_atomic_store_explicit(&lcore_state[i], WORKER_RUN_SIGNAL,
 				rte_memory_order_release);
 	}
-	RTE_LCORE_FOREACH_WORKER(i) {
-		rte_wait_until_equal_16((uint16_t *)(uintptr_t)&lcore_state[i], WORKER_RUNNING,
-				rte_memory_order_acquire);
-	}
 }
 
 static void
@@ -248,8 +248,6 @@ worker_wait_to_start(void)
 
 	rte_wait_until_equal_16((uint16_t *)(uintptr_t)&lcore_state[lcore_id], WORKER_RUN_SIGNAL,
 			rte_memory_order_acquire);
-	rte_atomic_store_explicit(&lcore_state[lcore_id], WORKER_RUNNING,
-			rte_memory_order_release);
 }
 
 static void
@@ -288,13 +286,12 @@ timer_stress2_main_loop(__rte_unused void *arg)
 
 	if (lcore_id == main_lcore) {
 		cb_count = 0;
-		test_failed = 0;
 		rte_atomic_store_explicit(&collisions, 0, rte_memory_order_relaxed);
 		timers = rte_malloc(NULL, sizeof(*timers) * NB_STRESS2_TIMERS, 0);
 		if (timers == NULL) {
 			printf("Test Failed\n");
 			printf("- Cannot allocate memory for timers\n" );
-			test_failed = 1;
+			test_failed = true;
 			main_start_workers();
 			goto cleanup;
 		}
@@ -340,7 +337,7 @@ timer_stress2_main_loop(__rte_unused void *arg)
 			printf("- Stress test 2, part 1 failed\n");
 			printf("- Expected %d callbacks, got %d\n", NB_STRESS2_TIMERS,
 					cb_count);
-			test_failed = 1;
+			test_failed = true;
 			main_start_workers();
 			goto cleanup;
 		}
@@ -362,7 +359,7 @@ timer_stress2_main_loop(__rte_unused void *arg)
 
 	/* pick random timer to reset, stopping them first half the time */
 	for (i = 0; i < 100000; i++) {
-		int r = rand() % NB_STRESS2_TIMERS;
+		int r = rte_rand_max(NB_STRESS2_TIMERS);
 		if (i % 2)
 			rte_timer_stop(&timers[r]);
 		rte_timer_reset(&timers[r], delay, SINGLE, main_lcore,
@@ -382,7 +379,7 @@ timer_stress2_main_loop(__rte_unused void *arg)
 			printf("- Stress test 2, part 2 failed\n");
 			printf("- Expected %d callbacks, got %d\n", NB_STRESS2_TIMERS,
 					cb_count);
-			test_failed = 1;
+			test_failed = true;
 		} else {
 			printf("Test OK\n");
 		}
@@ -392,6 +389,10 @@ cleanup:
 	if (lcore_id == main_lcore) {
 		main_wait_for_workers();
 		if (timers != NULL) {
+			/* A callback count mismatch can leave timers on the pending list. */
+			if (test_failed)
+				for (i = 0; i < NB_STRESS2_TIMERS; i++)
+					rte_timer_stop_sync(&timers[i]);
 			rte_free(timers);
 			timers = NULL;
 		}
@@ -573,7 +574,8 @@ test_timer(void)
 
 	/* start other cores */
 	printf("Start timer stress tests\n");
-	rte_eal_mp_remote_launch(timer_stress_main_loop, NULL, CALL_MAIN);
+	TEST_ASSERT_SUCCESS(rte_eal_mp_remote_launch(timer_stress_main_loop, NULL, CALL_MAIN),
+			"Cannot launch timer stress test");
 	rte_eal_mp_wait_lcore();
 
 	/* stop timer 0 used for stress test */
@@ -581,9 +583,10 @@ test_timer(void)
 
 	/* run a second, slightly different set of stress tests */
 	printf("\nStart timer stress tests 2\n");
-	test_failed = 0;
+	test_failed = false;
 	main_init_workers();
-	rte_eal_mp_remote_launch(timer_stress2_main_loop, NULL, CALL_MAIN);
+	TEST_ASSERT_SUCCESS(rte_eal_mp_remote_launch(timer_stress2_main_loop, NULL, CALL_MAIN),
+			"Cannot launch second timer stress test");
 	rte_eal_mp_wait_lcore();
 	if (test_failed)
 		return TEST_FAILED;
@@ -595,7 +598,8 @@ test_timer(void)
 
 	/* start other cores */
 	printf("\nStart timer basic tests\n");
-	rte_eal_mp_remote_launch(timer_basic_main_loop, NULL, CALL_MAIN);
+	TEST_ASSERT_SUCCESS(rte_eal_mp_remote_launch(timer_basic_main_loop, NULL, CALL_MAIN),
+			"Cannot launch basic timer test");
 	rte_eal_mp_wait_lcore();
 
 	/* stop all timers */

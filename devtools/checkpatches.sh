@@ -7,9 +7,11 @@
 # - DPDK_CHECKPATCH_CODESPELL
 # - DPDK_CHECKPATCH_LINE_LENGTH
 # - DPDK_CHECKPATCH_OPTIONS
-. $(dirname $(readlink -f $0))/load-devel-config
+selfdir=$(dirname "$(readlink -f "$0")")
+. "$selfdir/load-devel-config"
 
-VALIDATE_NEW_API=$(dirname $(readlink -f $0))/check-symbol-change.py
+VALIDATE_NEW_API=$selfdir/check-symbol-change.py
+check_forbidden=$selfdir/check-forbidden-tokens.awk
 
 # Enable codespell by default. This can be overwritten from a config file.
 # Codespell can also be enabled by setting DPDK_CHECKPATCH_CODESPELL to a valid path
@@ -39,7 +41,7 @@ options="$options $DPDK_CHECKPATCH_OPTIONS"
 
 print_usage () {
 	cat <<- END_OF_HELP
-	usage: $(basename $0) [-h] [-q] [-v] [-nX|-r range|patch1 [patch2] ...]
+	usage: $(basename "$0") [-h] [-q] [-v] [-nX|-r range|patch1 [patch2] ...]
 
 	Run Linux kernel checkpatch.pl with DPDK options.
 	The environment variable DPDK_CHECKPATCH_PATH can be set, if not we will
@@ -59,7 +61,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS="RTE_LOG\\\(" \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Prefer RTE_LOG_LINE' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# refrain from new calls to RTE_LOG in drivers (but leave some leeway for base drivers)
@@ -68,7 +70,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS="RTE_LOG\\\( RTE_LOG_DP\\\( rte_log\\\(" \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Prefer RTE_LOG_LINE/RTE_LOG_DP_LINE' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# no output on stdout or stderr
@@ -76,7 +78,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS="perror\\\( \\\<printf\\\> \\\<fprintf\\\(stdout, \\\<fprintf\\\(stderr," \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Writing to stdout or stderr' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# refrain from new additions of rte_panic() and rte_exit()
@@ -85,7 +87,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS="rte_panic\\\( rte_exit\\\(" \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using rte_panic/rte_exit' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# don't call directly install_headers()
@@ -93,7 +95,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS="\\\<install_headers\\\>" \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using install_headers()' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# refrain from using compiler attribute without defining a common macro
@@ -102,7 +104,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS="__attribute__" \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using compiler attribute directly' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# check %l or %ll format specifier
@@ -110,7 +112,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='%ll*[xud]' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using %l format, prefer %PRI*64 if type is [u]int64_t' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# refrain from using __rte_always_inline
@@ -118,7 +120,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='\\<__rte_always_inline\\>' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Adding __rte_always_inline; prefer plain inline' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# refrain from using compiler __sync_xxx builtins
@@ -126,7 +128,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS="__sync_.*\\\(" \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using __sync_xxx builtins' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# refrain from using compiler __rte_atomic_thread_fence()
@@ -135,7 +137,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS="__rte_atomic_thread_fence\\\(" \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using __rte_atomic_thread_fence, prefer rte_atomic_thread_fence' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# refrain from using compiler __atomic_xxx builtins
@@ -144,7 +146,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS="__atomic_.*\\\( __ATOMIC_(RELAXED|CONSUME|ACQUIRE|RELEASE|ACQ_REL|SEQ_CST)" \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using __atomic_xxx/__ATOMIC_XXX built-ins, prefer rte_atomic_xxx/rte_memory_order_xxx' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# refrain from using some pthread functions
@@ -152,7 +154,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS="pthread_(create|join|detach|set(_?name_np|affinity_np)|attr_set(inheritsched|schedpolicy))\\\(" \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using pthread functions, prefer rte_thread' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# forbid use of __reserved which is a reserved keyword in Windows system headers
@@ -160,7 +162,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='\\<__reserved\\>' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using __reserved' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# forbid use of __alignof__
@@ -168,7 +170,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='\\<__alignof__\\>' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using __alignof__, prefer C11 alignof' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# forbid use of __typeof__
@@ -176,7 +178,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='\\<__typeof__\\>' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using __typeof__, prefer typeof' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# forbid use of compiler __builtin_*
@@ -185,7 +187,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='\\<__builtin_' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using __builtin helpers, prefer EAL macros' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# forbid inclusion of Linux header for PCI constants
@@ -193,7 +195,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='include.*linux/pci_regs\\.h' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using linux/pci_regs.h, prefer rte_pci.h' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# forbid use of variadic argument pack extension in macros
@@ -201,7 +203,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='#[[:space:]]*define.*[^(,[:space:]]\\.\\.\\.[[:space:]]*)' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Do not use variadic argument pack in macros' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# forbid use of __rte_packed_begin with enums
@@ -209,7 +211,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='enum.*__rte_packed_begin' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using __rte_packed_begin with enum is not allowed' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# forbid use of #pragma
@@ -218,7 +220,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='(#pragma|_Pragma)' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using compilers pragma is not allowed' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# forbid use of experimental build flag except in examples
@@ -226,7 +228,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='-DALLOW_EXPERIMENTAL_API allow_experimental_apis' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using experimental build flag for in-tree compilation' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# refrain from using RTE_LOG_REGISTER for drivers and libs
@@ -234,7 +236,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='\\<RTE_LOG_REGISTER\\>' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using RTE_LOG_REGISTER, prefer RTE_LOG_REGISTER_(DEFAULT|SUFFIX)' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# forbid non-internal thread in drivers and libs
@@ -242,7 +244,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS="rte_thread_(set_name|create_control)\\\(" \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Prefer rte_thread_(set_prefixed_name|create_internal_control)' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# forbid rte_ symbols in cnxk base driver
@@ -251,7 +253,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS="rte_ RTE_" \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Use plt_ symbols instead of rte_ API in cnxk base driver' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# forbid inclusion of driver specific headers in apps and examples
@@ -259,7 +261,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='include.*_driver\\.h include.*_pmd\\.h' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using driver specific headers in applications' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# prevent addition of tests not in one of our test suites
@@ -267,7 +269,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='REGISTER_TEST_COMMAND' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using REGISTER_TEST_COMMAND instead of REGISTER_<suite_name>_TEST' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# SVG must be included with wildcard extension to allow conversion
@@ -275,7 +277,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='::[[:space:]]*[^[:space:]]*\\.svg' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using explicit .svg extension instead of .*' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# links must prefer https over http
@@ -283,7 +285,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='http://.*dpdk.org' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using non https link to dpdk.org' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# prefer Sphinx references for internal documentation
@@ -291,7 +293,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='//doc.dpdk.org/guides/' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using explicit URL to doc.dpdk.org, prefer :ref: or :doc:' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	# '// XXX is not set' must be preferred over '#undef XXX'
@@ -299,7 +301,7 @@ check_forbidden_additions() { # <patch>
 		-v EXPRESSIONS='#undef' \
 		-v RET_ON_FAIL=1 \
 		-v MESSAGE='Using "#undef XXX", prefer "// XXX is not set"' \
-		-f $(dirname $(readlink -f $0))/check-forbidden-tokens.awk \
+		-f "$check_forbidden" \
 		"$1" || res=1
 
 	return $res
@@ -395,9 +397,22 @@ check_packed_attributes() { # <patch>
 		res=1
 	fi
 
-	begin_count=$(grep '__rte_packed_begin' "$1" | wc -l)
-	end_count=$(grep '__rte_packed_end' "$1" | wc -l)
-	if [ $begin_count != $end_count ]; then
+	# Count the change in each file, excluding the commit message and
+	# context lines, which may contain just one end of a packed type.
+	if ! awk -v prefix=__rte_packed_ '
+		/^diff --git / {
+			if (balance != 0)
+				exit 1
+			in_hunk = 0
+		}
+		/^@@ / { in_hunk = 1 }
+		in_hunk && /^[+-]/ {
+			sign = /^\+/ ? 1 : -1
+			balance += sign * gsub(prefix "begin", "")
+			balance -= sign * gsub(prefix "end", "")
+		}
+		END { if (balance != 0) exit 1 }
+	' "$1"; then
 		echo "__rte_packed_begin and __rte_packed_end should always be used in pairs."
 		res=1
 	fi
@@ -475,7 +490,7 @@ check () { # <patch-file> <commit>
 	! $verbose || print_headline "$subject"
 
 	! $verbose || printf 'Running checkpatch.pl:\n'
-	report=$($DPDK_CHECKPATCH_PATH $options "$tmpinput" 2>/dev/null)
+	report=$("$DPDK_CHECKPATCH_PATH" $options "$tmpinput" 2>/dev/null)
 	if [ $? -ne 0 ] ; then
 		$headline_printed || print_headline "$subject"
 		printf '%s\n' "$report" | sed -n '1,/^total:.*lines checked$/p'
@@ -483,7 +498,7 @@ check () { # <patch-file> <commit>
 	fi
 
 	! $verbose || printf '\nChecking API additions/removals:\n'
-	report=$($VALIDATE_NEW_API --patch "$tmpinput")
+	report=$("$VALIDATE_NEW_API" --patch "$tmpinput")
 	if [ $? -ne 0 ] ; then
 		$headline_printed || print_headline "$subject"
 		printf '%s\n' "$report"

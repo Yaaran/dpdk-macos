@@ -26,15 +26,17 @@ struct lcore_config {
 	int pipe_main2worker[2];   /**< communication pipe with main */
 	int pipe_worker2main[2];   /**< communication pipe with main */
 
-	RTE_ATOMIC(lcore_function_t *) volatile f; /**< function to call */
-	void * volatile arg;       /**< argument of function */
-	volatile int ret;          /**< return value of function */
+	lcore_function_t *f;       /**< function to call, NULL to cancel */
+	void *arg;                 /**< argument of function */
+	int ret;                   /**< return value of function */
 
-	volatile RTE_ATOMIC(enum rte_lcore_state_t) state; /**< lcore state */
+	RTE_ATOMIC(enum rte_lcore_state_t) state; /**< lcore state */
 	unsigned int numa_id;      /**< NUMA node ID for this lcore */
 	unsigned int core_id;      /**< core number on socket for this lcore */
 	int core_index;            /**< relative index, starting from 0 */
 	uint8_t core_role;         /**< role of core eg: OFF, RTE, SERVICE */
+	RTE_ATOMIC(bool) job_ready; /**< main lcore published a job or cancellation */
+	bool ack_pending;          /**< main lcore still needs to read an acknowledgment */
 
 	rte_cpuset_t cpuset;       /**< cpu set which the lcore affinity to */
 };

@@ -60,14 +60,14 @@ eal_runtime_config_path(void)
 #define UNIX_PATH_MAX (sizeof(((struct sockaddr_un *)0)->sun_path))
 #endif
 
-static inline const char *
-eal_mp_socket_path(void)
+static inline int
+eal_mp_socket_path(char *buf, size_t len, const char *dir, const char *name)
 {
-	static char buffer[UNIX_PATH_MAX]; /* static so auto-zeroed */
+	int ret;
 
-	snprintf(buffer, sizeof(buffer), "%s/%s", rte_eal_get_runtime_dir(),
-			MP_SOCKET_FNAME);
-	return buffer;
+	ret = snprintf(buf, len, "%s/" MP_SOCKET_FNAME "%s%s",
+			dir, name[0] == '\0' ? "" : "_", name);
+	return ret < 0 || (size_t)ret >= len ? -1 : 0;
 }
 
 #define FBARRAY_NAME_FMT "%s/fbarray_%s"

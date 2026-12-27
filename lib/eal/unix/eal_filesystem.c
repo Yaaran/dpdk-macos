@@ -41,7 +41,7 @@ int eal_create_runtime_dir(void)
 
 	/* create DPDK subdirectory under runtime dir */
 	ret = snprintf(tmp, sizeof(tmp), "%s/dpdk", directory);
-	if (ret < 0 || ret == sizeof(tmp)) {
+	if (ret < 0 || ret >= (int)sizeof(tmp)) {
 		EAL_LOG(ERR, "Error creating DPDK runtime path name");
 		return -1;
 	}
@@ -49,7 +49,7 @@ int eal_create_runtime_dir(void)
 	/* create prefix-specific subdirectory under DPDK runtime dir */
 	ret = snprintf(run_dir, sizeof(run_dir), "%s/%s",
 			tmp, eal_get_hugefile_prefix());
-	if (ret < 0 || ret == sizeof(run_dir)) {
+	if (ret < 0 || ret >= (int)sizeof(run_dir)) {
 		EAL_LOG(ERR, "Error creating prefix-specific runtime path name");
 		return -1;
 	}

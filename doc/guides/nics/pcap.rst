@@ -47,10 +47,11 @@ Device name and stream options must be separated by commas as shown below:
 Device Streams
 ~~~~~~~~~~~~~~
 
-Stream definitions can be combined as long as one of the following two rules is met:
-
-* A device is provided with two different streams - reception and transmission.
-* A device is provided with one network interface name used for reading and writing packets.
+Use either one bidirectional ``iface`` stream or separate Rx and Tx streams.
+With separate streams, each direction can use files or interfaces, including
+both ``rx_iface`` and ``rx_iface_in`` on different receive queues.
+For example, a device can read from an interface and write to a file.
+Mixing files and interfaces in the same direction is unsupported.
 
 The stream types are:
 
@@ -72,6 +73,12 @@ The stream types are:
 
       tx_pcap=/path/to/file.pcap
 
+   The driver flushes the file header at open and the packet records after
+   each burst. If a write fails, the driver consumes the affected burst and
+   counts its packets in ``oerrors``. Some records may be incomplete.
+   Subsequent bursts on that queue count as errors until the port restarts.
+   Restarting the port overwrites the output file.
+
 ``rx_iface``
 
    Defines a reception stream based on a network interface name.
@@ -88,6 +95,7 @@ The stream types are:
    The driver reads packets from the given interface
    using the kernel driver for that interface.
    The driver captures only the incoming packets on that interface.
+   If libpcap cannot select this direction, device probe or restart fails.
    The value is an interface name::
 
       rx_iface_in=eth0
@@ -112,15 +120,36 @@ The stream types are:
 Multi-queue Support
 ~~~~~~~~~~~~~~~~~~~
 
-The pcap PMD supports multiple receive and transmit queues.
+The pcap PMD supports up to 16 receive and 16 transmit queues per device.
 The number of receive queues is determined
-by the number of ``rx_pcap`` or ``rx_iface`` arguments provided.
+by the number of ``rx_pcap`` or ``rx_iface`` and ``rx_iface_in`` arguments provided.
 Similarly, the number of transmit queues is determined
 by the number of ``tx_pcap`` or ``tx_iface`` arguments.
 
-Using the same file for multiple queues is not supported
-because the underlying pcap library
-does not support concurrent access to a single file handle.
+Each input queue opens its own handle and reads the entire input file.
+Use a distinct output file for each transmit queue.
+
+Multi-process Support
+~~~~~~~~~~~~~~~~~~~~~
+
+Configure and start the port in the primary before attaching secondaries.
+Assign each queue to a single process for the lifetime of the port.
+Close secondary ports before stopping or reconfiguring the primary port.
+Closing a secondary releases its local handles and leaves the port running.
+
+Each process opens its own capture handles using the primary's stream names.
+Use absolute file paths or the same working directory in all processes.
+Only regular files can be reopened; standard streams and named pipes cannot.
+Normal file readers start at the beginning; ``infinite_rx`` uses the shared
+replay ring populated by the primary.
+With ``eof``, the process reading the last queue signals the link change.
+Packet and byte counters are shared, while ``imissed`` reports kernel drops
+on the calling process's capture handles.
+
+For ``tx_pcap``, the primary creates or overwrites the file.
+Secondaries open existing regular files in append mode and preserve earlier records.
+Attaching to a port with a file output requires ``pcap_dump_open_append()``
+in libpcap, and the file header must match the configured capture format.
 
 Runtime Config Options
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -147,6 +176,9 @@ Runtime Config Options
   This option is device-wide,
   so all queues on a device will either have this enabled or disabled.
   This option should only be provided once per device.
+  Queue setup preloads each nonempty input file into its own ring.
+  The pool must have enough space for those packets and for receive bursts.
+  Reconfiguring a queue reloads its file from the beginning.
 
 * Signal end-of-file via link status change
 
@@ -156,7 +188,10 @@ Runtime Config Options
 
      --vdev 'net_pcap0,rx_pcap=file_rx.pcap,eof=1'
 
-  When enabled, the driver sets link down and generates an LSC event at end of file.
+  When enabled, the driver sets link down and generates one LSC event
+  after every configured receive queue has reached end of file.
+  This includes queues with deferred start.
+  Input streams beyond the configured queue count do not delay the event.
   If the device is stopped and restarted, the EOF state is reset.
   This option cannot be combined with ``infinite_rx``.
 
@@ -186,15 +221,52 @@ Runtime Config Options
   which captures complete packets up to the maximum Ethernet jumbo frame size.
   Reducing this value can improve performance when only packet headers are needed.
 
-  The ``snaplen`` argument is used when opening capture handles,
-  so it should be specified before the interface or file arguments.
+  The driver processes ``snaplen`` before opening the interface or output file,
+  regardless of its position in the argument list.
   Example::
 
      --vdev 'net_pcap0,snaplen=1518,iface=eth0'
      --vdev 'net_pcap0,snaplen=9000,rx_pcap=in.pcap,tx_pcap=out.pcap'
 
-  The snapshot length also determines the reported ``max_rx_pktlen``
-  and ``max_mtu`` in device info.
+  The reported ``max_rx_pktlen`` includes a four-byte Ethernet FCS
+  and is at least the minimum Ethernet frame length of 64 bytes.
+  For example, ``snaplen=1514`` reports ``max_rx_pktlen=1518`` and ``max_mtu=1500``.
+  The reported MTU is capped at 65535 bytes.
+  These limits do not add bytes to a capture or change the requested snapshot length.
+
+Receive Buffer Sizing
+~~~~~~~~~~~~~~~~~~~~~
+
+Without ``RTE_ETH_RX_OFFLOAD_SCATTER``, an input queue needs room after mbuf
+headroom for the configured MTU, Ethernet header and one outer VLAN tag.
+At MTU 1500 this requires 1518 bytes, even with VLAN stripping enabled.
+The driver copies the packet before removing the tag.
+Allow the same space in ``snaplen`` to capture a full tagged frame.
+
+Enable scatter to receive a packet across several mbufs.
+``infinite_rx`` requires single-segment packets and enough room for
+the largest record in the file.
+
+Testing the Driver
+~~~~~~~~~~~~~~~~~~
+
+The ``pcap_pmd_autotest`` interface tests transmit packets.
+By default, they use an Ethernet loopback interface or a dedicated
+``dummy0`` or ``disc0`` test interface and skip if none is available.
+To select a specific Ethernet test interface, set ``DPDK_TEST_PCAP_IFACE``
+in the environment of ``dpdk-test``.
+If the selected interface is unavailable, the tests skip without trying another one.
+Only the link change test brings an interface down and up,
+and only on ``dummy0`` or ``disc0`` when the link is initially up.
+
+The file-only ``pcap_mp_autotest`` starts a secondary process to check
+capture preservation, replay, timestamps, statistics and port state on detach.
+With older libpcap versions that lack ``pcap_dump_open_append()``,
+it checks that the secondary can replay packets while ports with file output
+remain available only to the primary.
+Run it with shared EAL memory and no other ports, for example::
+
+   dpdk-test -l 0 --no-pci --no-telemetry -m 64 -- pcap_mp_autotest
 
 Examples of Usage
 ~~~~~~~~~~~~~~~~~
@@ -285,13 +357,20 @@ will be discarded by the Rx flushing operation.
 Features and Limitations
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
+* Setting ``rx_deferred_start`` or ``tx_deferred_start`` leaves that queue stopped
+  when the port starts. Use the ethdev queue start and information functions
+  to start it and check its state. Capture handles still open at probe time.
+
 * When ``RTE_ETH_RX_OFFLOAD_VLAN_STRIP`` is enabled,
-  the driver removes the outermost VLAN tag
-  from received packets via ``rte_vlan_strip()``.
+  the driver removes the outer 802.1Q tag via ``rte_vlan_strip()``
+  if the capture includes the complete tagged Ethernet header.
+  Both ordinary and infinite Rx count bytes before stripping.
   The strip setting can be changed at runtime through ``vlan_offload_set``.
 
 * The PMD will transparently insert a VLAN tag to transmitted packets
   if the mbuf has ``RTE_MBUF_F_TX_VLAN`` set.
+  For an indirect mbuf, the driver copies the packet using the direct
+  buffer's pool so that the original packet remains unchanged.
 
 * With ``RTE_ETH_RX_OFFLOAD_TIMESTAMP`` enabled, Rx timestamps are in nanoseconds.
   When a live capture backend only supports microsecond precision,

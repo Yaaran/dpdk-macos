@@ -217,6 +217,9 @@ int command_valid(const char *cmd);
 
 int test_exit(void);
 int test_mp_secondary(void);
+int test_service_lcore_indices(void);
+int test_pcap_secondary(void);
+int test_pdump_secondary(void);
 int test_panic(void);
 int test_timer_secondary(void);
 

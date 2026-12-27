@@ -693,8 +693,8 @@ test_queue_xstats(void)
 out:
 	free(names);
 	free(xstats);
-	if (port >= 0)
-		rte_eth_dev_close(port);
+	if (port >= 0 && rte_vdev_uninit("net_ring_net_ringq") != 0)
+		ret = TEST_FAILED;
 	for (q = 0; q < QSTATS_NB_RINGS; q++)
 		rte_ring_free(qrings[q]);
 
@@ -715,6 +715,60 @@ test_stats_reset_for_port(void)
 	return TEST_SUCCESS;
 }
 
+static int
+test_ring_close(void)
+{
+	const char *name = "net_ring_close";
+	const struct rte_eth_conf conf = {0};
+	uint16_t port;
+	unsigned int pass;
+	int ret;
+
+	for (pass = 0; pass < 2; pass++) {
+		TEST_ASSERT_SUCCESS(rte_vdev_init(name, NULL), "cannot create ring port");
+		ret = rte_eth_dev_get_port_by_name(name, &port);
+		if (ret == 0)
+			ret = rte_eth_dev_configure(port, 1, 1, &conf);
+		/* Grow again but close before setting up the new Rx queue. */
+		if (ret == 0 && pass != 0)
+			ret = rte_eth_dev_configure(port, 2, 1, &conf);
+		if (ret == 0)
+			ret = rte_eth_dev_close(port);
+		TEST_ASSERT_SUCCESS(rte_vdev_uninit(name), "cannot remove ring port");
+		TEST_ASSERT_SUCCESS(ret, "cannot configure and close ring port");
+		TEST_ASSERT_NULL(rte_ring_lookup("ETH_RXTX0_net_ring_close"),
+				"queue 0 ring still allocated");
+		TEST_ASSERT_NULL(rte_ring_lookup("ETH_RXTX1_net_ring_close"),
+				"unused ring still allocated");
+	}
+	return TEST_SUCCESS;
+}
+
+static int
+test_ring_create_cleanup(void)
+{
+	const char *name = "net_ring_partial";
+	const char *busy = "ETH_RXTX1_net_ring_partial";
+	struct rte_ring *existing;
+	bool retained;
+	int ret;
+
+	/* Only the first ring can be created. Leave the existing ring alone. */
+	existing = rte_ring_create(busy, RING_SIZE, rte_socket_id(), 0);
+	TEST_ASSERT_NOT_NULL(existing, "cannot reserve ring");
+	ret = rte_vdev_init(name, NULL);
+	if (ret == 0)
+		rte_vdev_uninit(name);
+	retained = rte_ring_lookup(busy) == existing;
+	if (retained)
+		rte_ring_free(existing);
+	TEST_ASSERT_FAIL(ret, "unexpected attach to incomplete set of rings");
+	TEST_ASSERT(retained, "existing ring released by failed probe");
+	TEST_ASSERT_NULL(rte_ring_lookup("ETH_RXTX0_net_ring_partial"),
+			"ring still allocated after failed probe");
+	return TEST_SUCCESS;
+}
+
 static struct
 unit_test_suite test_pmd_ring_suite  = {
 	.setup = test_pmd_ringcreate_setup,
@@ -726,6 +780,8 @@ unit_test_suite test_pmd_ring_suite  = {
 		TEST_CASE(test_get_stats_for_port),
 		TEST_CASE(test_stats_reset_for_port),
 		TEST_CASE(test_queue_xstats),
+		TEST_CASE(test_ring_close),
+		TEST_CASE(test_ring_create_cleanup),
 		TEST_CASE(test_pmd_ring_pair_create_attach),
 		TEST_CASE(test_command_line_ring_port),
 		TEST_CASES_END()

@@ -83,11 +83,14 @@ int32_t rte_service_component_register(const struct rte_service_spec *spec,
 /**
  * Unregister a service component.
  *
- * The service being removed must be stopped before calling this function.
+ * Stop either the component or application runstate before unregistering.
+ * Unmapping all service lcores still permits application iterations. Wait for
+ * rte_service_may_be_active() to return zero before releasing callback data.
  *
  * @retval 0 The service was successfully unregistered.
- * @retval -EBUSY The service is currently running, stop the service before
- *          calling unregister. No action has been taken.
+ * @retval -EBUSY Both runstates are enabled or a callback may still be
+ *          running. No action has been taken.
+ * @retval -EINVAL Invalid service ID.
  */
 int32_t rte_service_component_unregister(uint32_t id);
 
@@ -100,6 +103,8 @@ int32_t rte_service_component_unregister(uint32_t id);
  *
  * @retval 0 Success
  * @retval -ENOTSUP No service lcores in use
+ * @retval -EBUSY A service lcore is still executing a task
+ * @retval -EPIPE Worker command or acknowledgment failed
  * @retval -EINVAL Error while iterating over services
  * @retval -ENODEV Error in enabling service lcore on a service
  * @retval -ENOEXEC Error when starting services

@@ -26,12 +26,12 @@ For detailed information about the service core API, please refer to the docs.
 Service Core Initialization
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-There are two methods to having service cores in a DPDK application: either by
-using the service corelist, or by dynamically adding cores using the API.
-The simpler of the two is to pass the `-S` coremask argument to the EAL,
-which will take any cores available in the main DPDK coremask.
-If the bits are also set in the service coremask,
-the cores become service-cores instead of DPDK application lcores.
+Use ``-S`` to select service lcores at startup or call ``rte_service_lcore_add()``
+to assign an idle EAL worker at runtime.
+For example, ``-l 0-5 -S 4-5`` leaves lcore 0 as the main lcore,
+lcores 1 to 3 as application workers and lcores 4 and 5 as service cores.
+Service lcore IDs refer to the logical IDs after any remapping.
+The main lcore and disabled lcores cannot be service cores.
 
 Enabling Services on Cores
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

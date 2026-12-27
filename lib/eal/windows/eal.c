@@ -146,15 +146,18 @@ rte_eal_cleanup(void)
 {
 	struct internal_config *internal_conf =
 		eal_get_internal_configuration();
+	int ret;
 
 	eal_intr_thread_cancel();
 	eal_mem_virt2iova_cleanup();
-	eal_bus_cleanup();
+	ret = eal_bus_cleanup();
 	/* after this point, any DPDK pointers will become dangling */
 	rte_eal_memory_detach();
 	eal_cleanup_config(internal_conf);
 	eal_lcore_var_cleanup();
-	return 0;
+	if (ret != 0)
+		rte_errno = -ret;
+	return ret;
 }
 
 /* Launch threads, called at application init(). */

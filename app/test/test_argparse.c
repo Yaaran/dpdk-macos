@@ -966,6 +966,22 @@ test_argparse_parse_type_corelist(void)
 			RTE_ARGPARSE_VALUE_TYPE_CORELIST, &val_cpuset);
 	TEST_ASSERT(ret != 0, "Argparse parse type for corelist (out of range) should have failed!");
 
+	char limit[32], invalid[3][32];
+	const unsigned int count = CPU_SETSIZE;
+
+	snprintf(limit, sizeof(limit), "%u", count - 1);
+	TEST_ASSERT_SUCCESS(rte_argparse_parse_type(limit, RTE_ARGPARSE_VALUE_TYPE_CORELIST,
+			&val_cpuset), "Cannot select the last CPU");
+	TEST_ASSERT(CPU_ISSET(CPU_SETSIZE - 1, &val_cpuset), "Last CPU not set");
+
+	snprintf(invalid[0], sizeof(invalid[0]), "%u", count);
+	snprintf(invalid[1], sizeof(invalid[1]), "0-%u", count);
+	snprintf(invalid[2], sizeof(invalid[2]), "%u-0", count);
+	for (unsigned int i = 0; i < RTE_DIM(invalid); i++)
+		TEST_ASSERT_EQUAL(rte_argparse_parse_type(invalid[i],
+				RTE_ARGPARSE_VALUE_TYPE_CORELIST, &val_cpuset), -EINVAL,
+				"Accepted invalid CPU list %s", invalid[i]);
+
 	return 0;
 }
 

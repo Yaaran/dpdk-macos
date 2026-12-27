@@ -8,7 +8,9 @@
 #include <rte_malloc.h>
 #include <rte_mbuf.h>
 #include <rte_memcpy.h>
+#include <rte_pause.h>
 #include <rte_random.h>
+#include <rte_stdatomic.h>
 
 #include <rte_service.h>
 #include <rte_service_component.h>
@@ -17,12 +19,11 @@
 
 /* used as the service core ID */
 static uint32_t slcore_id;
+static unsigned int worker_count;
 /* track service call count */
-static uint64_t service_calls;
-static uint64_t service_idle_calls;
-static uint64_t service_error_calls;
-/* used as a flag to check if a function was run */
-static uint32_t service_remote_launch_flag;
+static RTE_ATOMIC(uint64_t) service_calls;
+static RTE_ATOMIC(uint64_t) service_idle_calls;
+static RTE_ATOMIC(uint64_t) service_error_calls;
 
 #define SERVICE_DELAY 1
 #define TIMEOUT_MS 1000
@@ -33,6 +34,11 @@ static uint32_t service_remote_launch_flag;
 static int
 testsuite_setup(void)
 {
+	unsigned int lcore;
+
+	worker_count = 0;
+	RTE_LCORE_FOREACH_WORKER(lcore)
+		worker_count++;
 	slcore_id = rte_get_next_lcore(/* start core */ -1,
 				       /* skip main */ 1,
 				       /* wrap */ 0);
@@ -40,29 +46,23 @@ testsuite_setup(void)
 	return TEST_SUCCESS;
 }
 
-static void
-testsuite_teardown(void)
-{
-	/* release service cores? */
-}
-
 static int32_t dummy_cb(void *args)
 {
 	RTE_SET_USED(args);
 	int32_t rc;
 
-	service_calls++;
+	rte_atomic_fetch_add_explicit(&service_calls, 1, rte_memory_order_relaxed);
 
 	switch (rte_rand_max(3)) {
 	case 0:
 		rc = 0;
 		break;
 	case 1:
-		service_idle_calls++;
+		rte_atomic_fetch_add_explicit(&service_idle_calls, 1, rte_memory_order_relaxed);
 		rc = -EAGAIN;
 		break;
 	default:
-		service_error_calls++;
+		rte_atomic_fetch_add_explicit(&service_error_calls, 1, rte_memory_order_relaxed);
 		rc = -ENOENT;
 		break;
 	}
@@ -72,26 +72,29 @@ static int32_t dummy_cb(void *args)
 	return rc;
 }
 
+struct service_test_params {
+	RTE_ATOMIC(uint32_t) lock;
+	RTE_ATOMIC(bool) passed;
+};
+
 static int32_t dummy_mt_unsafe_cb(void *args)
 {
-	/* before running test, the initialization has set pass_test to 1.
+	/* Before running the test, the initialization has set passed to true.
 	 * If the CAS in service-cores is working correctly, the code here
 	 * should never fail to take the lock. If the lock *is* taken, fail the
 	 * test, because two threads are concurrently in a non-MT safe callback.
 	 */
-	uint32_t *test_params = args;
-	RTE_ATOMIC(uint32_t) *lock = (uint32_t __rte_atomic *)&test_params[0];
-	uint32_t *pass_test = &test_params[1];
+	struct service_test_params *params = args;
 	uint32_t exp = 0;
-	int lock_taken = rte_atomic_compare_exchange_strong_explicit(lock, &exp, 1,
+	bool lock_taken = rte_atomic_compare_exchange_strong_explicit(&params->lock, &exp, 1,
 					rte_memory_order_relaxed, rte_memory_order_relaxed);
 	if (lock_taken) {
 		/* delay with the lock held */
 		rte_delay_ms(250);
-		rte_atomic_store_explicit(lock, 0, rte_memory_order_relaxed);
+		rte_atomic_store_explicit(&params->lock, 0, rte_memory_order_relaxed);
 	} else {
 		/* 2nd thread will fail to take lock, so clear pass flag */
-		*pass_test = 0;
+		rte_atomic_store_explicit(&params->passed, false, rte_memory_order_relaxed);
 	}
 
 	return 0;
@@ -106,19 +109,17 @@ static int32_t dummy_mt_safe_cb(void *args)
 	 * 2) if first lock is taken, and a thread arrives in the CB, we know
 	 *    that 2 threads are running the callback at the same time: MT safe
 	 */
-	uint32_t *test_params = args;
-	RTE_ATOMIC(uint32_t) *lock = (uint32_t __rte_atomic *)&test_params[0];
-	uint32_t *pass_test = &test_params[1];
+	struct service_test_params *params = args;
 	uint32_t exp = 0;
-	int lock_taken = rte_atomic_compare_exchange_strong_explicit(lock, &exp, 1,
+	bool lock_taken = rte_atomic_compare_exchange_strong_explicit(&params->lock, &exp, 1,
 					rte_memory_order_relaxed, rte_memory_order_relaxed);
 	if (lock_taken) {
 		/* delay with the lock held */
 		rte_delay_ms(250);
-		rte_atomic_store_explicit(lock, 0, rte_memory_order_relaxed);
+		rte_atomic_store_explicit(&params->lock, 0, rte_memory_order_relaxed);
 	} else {
 		/* 2nd thread will fail to take lock, so set pass flag */
-		*pass_test = 1;
+		rte_atomic_store_explicit(&params->passed, true, rte_memory_order_relaxed);
 	}
 
 	return 0;
@@ -133,20 +134,27 @@ unregister_all(void)
 	TEST_ASSERT_EQUAL(-EINVAL, rte_service_component_unregister(1000),
 			"Unregistered invalid service id");
 
+	rte_service_lcore_reset_all();
+	rte_eal_mp_wait_lcore();
+
 	uint32_t c = rte_service_get_count();
 	for (i = 0; i < c; i++) {
+		TEST_ASSERT_SUCCESS(rte_service_runstate_set(i, 0), "Cannot stop service");
 		TEST_ASSERT_EQUAL(0, rte_service_component_unregister(i),
 				"Error unregistering a valid service");
 	}
 
-	rte_service_lcore_reset_all();
-	rte_eal_mp_wait_lcore();
-
-	service_calls = 0;
-	service_idle_calls = 0;
-	service_error_calls = 0;
+	rte_atomic_store_explicit(&service_calls, 0, rte_memory_order_relaxed);
+	rte_atomic_store_explicit(&service_idle_calls, 0, rte_memory_order_relaxed);
+	rte_atomic_store_explicit(&service_error_calls, 0, rte_memory_order_relaxed);
 
 	return TEST_SUCCESS;
+}
+
+static void
+testsuite_teardown(void)
+{
+	unregister_all();
 }
 
 /* Wait until service lcore not active, or for TIMEOUT_MS */
@@ -187,6 +195,14 @@ dummy_register(void)
 	rte_service_component_runstate_set(id, 1);
 
 	return TEST_SUCCESS;
+}
+
+static int
+dummy_register_worker(void)
+{
+	if (worker_count == 0)
+		return TEST_SKIPPED;
+	return dummy_register();
 }
 
 /* verify get_by_name() service lookup */
@@ -363,13 +379,16 @@ service_attr_get(void)
 
 	TEST_ASSERT_EQUAL(0, rte_service_attr_get(id, attr_calls, &attr_value),
 			"Valid attr_get() call didn't return success");
-	TEST_ASSERT_EQUAL(service_calls, attr_value, "Unexpected call count");
+	TEST_ASSERT_EQUAL(rte_atomic_load_explicit(&service_calls, rte_memory_order_relaxed),
+			attr_value, "Unexpected call count");
 	TEST_ASSERT_EQUAL(0, rte_service_attr_get(id, attr_idle_calls, &attr_value),
 			"Valid attr_get() call didn't return success");
-	TEST_ASSERT_EQUAL(service_idle_calls, attr_value, "Unexpected idle call count");
+	TEST_ASSERT_EQUAL(rte_atomic_load_explicit(&service_idle_calls, rte_memory_order_relaxed),
+			attr_value, "Unexpected idle call count");
 	TEST_ASSERT_EQUAL(0, rte_service_attr_get(id, attr_error_calls, &attr_value),
 			"Valid attr_get() call didn't return success");
-	TEST_ASSERT_EQUAL(service_error_calls, attr_value, "Unexpected error call count");
+	TEST_ASSERT_EQUAL(rte_atomic_load_explicit(&service_error_calls, rte_memory_order_relaxed),
+			attr_value, "Unexpected error call count");
 
 	TEST_ASSERT_EQUAL(0, rte_service_attr_reset_all(id),
 			"Valid attr_reset_all() return success");
@@ -465,8 +484,14 @@ service_lcore_attr_get(void)
 	TEST_ASSERT_EQUAL(0, rte_service_lcore_may_be_active(slcore_id),
 			  "Service lcore not stopped after waiting.");
 
+	TEST_ASSERT_SUCCESS(rte_service_lcore_attr_get(slcore_id, RTE_SERVICE_LCORE_ATTR_CYCLES,
+			&lcore_attr_value), "Cannot read service lcore cycles");
+	TEST_ASSERT(lcore_attr_value > 0, "Expected service lcore cycles before reset");
 	TEST_ASSERT_EQUAL(0, rte_service_lcore_attr_reset_all(slcore_id),
 			  "Valid lcore_attr_reset_all() didn't return success");
+	TEST_ASSERT_SUCCESS(rte_service_lcore_attr_get(slcore_id, RTE_SERVICE_LCORE_ATTR_CYCLES,
+			&lcore_attr_value), "Cannot read service lcore cycles after reset");
+	TEST_ASSERT_EQUAL(lcore_attr_value, 0, "Service lcore cycles were not reset");
 
 	lcore_attr_id = RTE_SERVICE_LCORE_ATTR_LOOPS;
 	TEST_ASSERT_EQUAL(0, rte_service_lcore_attr_get(slcore_id,
@@ -476,7 +501,63 @@ service_lcore_attr_get(void)
 			"lcore_attr_get() didn't get correct loop count "
 			"(zero)");
 
+	/* Restart an empty polling loop and reset its counter while running. */
+	rte_eal_wait_lcore(slcore_id);
+	TEST_ASSERT_SUCCESS(rte_service_lcore_start(slcore_id), "Cannot restart service lcore");
+	TEST_ASSERT_SUCCESS(rte_service_lcore_attr_reset_all(slcore_id), "Cannot reset live lcore");
+	for (int i = 0; i < TIMEOUT_MS; i++) {
+		TEST_ASSERT_SUCCESS(rte_service_lcore_attr_get(slcore_id, lcore_attr_id,
+				&lcore_attr_value), "Cannot read loop count");
+		if (lcore_attr_value != 0)
+			break;
+		rte_delay_ms(1);
+	}
+	TEST_ASSERT_SUCCESS(rte_service_lcore_stop(slcore_id), "Cannot stop service lcore");
+	rte_eal_wait_lcore(slcore_id);
+	TEST_ASSERT(lcore_attr_value != 0, "Loop count did not advance after reset");
+
+	const uint32_t attrs[] = {
+		RTE_SERVICE_ATTR_CALL_COUNT, RTE_SERVICE_ATTR_IDLE_CALL_COUNT,
+		RTE_SERVICE_ATTR_ERROR_CALL_COUNT, RTE_SERVICE_ATTR_CYCLES,
+	};
+	uint32_t replacement;
+
+	TEST_ASSERT_SUCCESS(rte_service_attr_get(id, RTE_SERVICE_ATTR_CALL_COUNT,
+			&lcore_attr_value), "Cannot read call count");
+	TEST_ASSERT(lcore_attr_value > 0, "Expected service calls before unregister");
+	uint64_t calls = lcore_attr_value;
+
+	TEST_ASSERT_SUCCESS(rte_service_lcore_del(slcore_id), "Cannot remove service lcore");
+	TEST_ASSERT_SUCCESS(rte_service_attr_get(id, RTE_SERVICE_ATTR_CALL_COUNT,
+			&lcore_attr_value), "Cannot read calls after removing lcore");
+	TEST_ASSERT_EQUAL(lcore_attr_value, calls, "Removing lcore changed service statistics");
+	TEST_ASSERT_SUCCESS(rte_service_runstate_set(id, 0), "Cannot stop service");
+	TEST_ASSERT_SUCCESS(rte_service_component_unregister(id), "Cannot unregister service");
+	TEST_ASSERT_SUCCESS(rte_service_component_register(&service, &replacement),
+			"Cannot register replacement");
+	TEST_ASSERT_EQUAL(replacement, id, "Did not reuse service ID");
+	for (unsigned int i = 0; i < RTE_DIM(attrs); i++) {
+		TEST_ASSERT_SUCCESS(rte_service_attr_get(replacement, attrs[i], &lcore_attr_value),
+				"Cannot read replacement attribute %u", attrs[i]);
+		TEST_ASSERT_EQUAL(lcore_attr_value, 0, "Inherited attribute %u", attrs[i]);
+	}
+
 	return unregister_all();
+}
+
+static int
+service_invalid_id(void)
+{
+	const uint32_t ids[] = {0, UINT32_MAX};
+
+	TEST_ASSERT_SUCCESS(rte_service_component_unregister(0), "Cannot unregister service");
+	for (unsigned int i = 0; i < RTE_DIM(ids); i++) {
+		TEST_ASSERT_EQUAL(rte_service_set_stats_enable(ids[i], 1), -EINVAL,
+				"Enabled statistics for invalid service %u", ids[i]);
+		TEST_ASSERT_EQUAL(rte_service_set_runstate_mapped_check(ids[i], 0), -EINVAL,
+				"Disabled mapping check for invalid service %u", ids[i]);
+	}
+	return TEST_SUCCESS;
 }
 
 /* verify service dump */
@@ -519,16 +600,78 @@ service_start_stop(void)
 	TEST_ASSERT_EQUAL(1, rte_service_runstate_get(sid),
 			"Error: Service is not running");
 
+	TEST_ASSERT_SUCCESS(rte_service_lcore_del(slcore_id), "Cannot delete mapped lcore");
+	TEST_ASSERT_EQUAL(rte_service_runstate_get(sid), 0, "Deleted lcore still counted");
+	TEST_ASSERT_SUCCESS(rte_service_lcore_add(slcore_id), "Cannot restore service lcore");
+	TEST_ASSERT_EQUAL(rte_service_map_lcore_get(sid, slcore_id), 0, "Mapping survived delete");
+	TEST_ASSERT_SUCCESS(rte_service_map_lcore_set(sid, slcore_id, 1), "Cannot remap service");
+	TEST_ASSERT_EQUAL(rte_service_runstate_get(sid), 1, "Lost service runstate");
+	TEST_ASSERT_SUCCESS(rte_service_lcore_reset_all(), "Cannot reset service lcores");
+	TEST_ASSERT_EQUAL(rte_service_runstate_get(sid), 0, "Reset lcore still counted");
+
 	return unregister_all();
 }
 
+#define DEFAULT_SERVICE_COUNT 4
+
+static int
+service_defaults_sparse(void)
+{
+	struct rte_service_spec spec = {.callback = dummy_cb};
+	uint32_t ids[DEFAULT_SERVICE_COUNT], second;
+
+	if (worker_count < 2)
+		return TEST_SKIPPED;
+	second = rte_get_next_lcore(slcore_id, 1, 0);
+
+	for (unsigned int i = 0; i < RTE_DIM(ids); i++) {
+		snprintf(spec.name, sizeof(spec.name), "service%u", i);
+		TEST_ASSERT_SUCCESS(rte_service_component_register(&spec, &ids[i]),
+				"Cannot register service %u", i);
+	}
+	TEST_ASSERT_SUCCESS(rte_service_component_unregister(ids[1]), "Cannot remove service");
+	TEST_ASSERT_SUCCESS(rte_service_lcore_add(slcore_id), "Cannot add first lcore");
+	TEST_ASSERT_SUCCESS(rte_service_lcore_add(second), "Cannot add second lcore");
+
+	/* Keep components stopped while checking their default assignments. */
+	TEST_ASSERT_SUCCESS(rte_service_start_with_defaults(),
+			"Cannot start services with non-contiguous IDs");
+	for (unsigned int i = 0; i < RTE_DIM(ids); i++) {
+		uint32_t core = i == 2 ? second : slcore_id;
+
+		if (i == 1)
+			continue;
+		TEST_ASSERT_EQUAL(rte_service_map_lcore_get(ids[i], core), 1,
+				"Service %u not mapped to lcore %u", ids[i], core);
+	}
+	TEST_ASSERT_EQUAL(rte_service_lcore_count_services(slcore_id), 2, "First lcore count");
+	TEST_ASSERT_EQUAL(rte_service_lcore_count_services(second), 1, "Second lcore count");
+	return TEST_SUCCESS;
+}
+
+static void
+service_defaults_teardown(void)
+{
+	rte_service_lcore_reset_all();
+	rte_eal_mp_wait_lcore();
+	for (uint32_t id = 0; id < DEFAULT_SERVICE_COUNT; id++)
+		if (rte_service_get_name(id) != NULL)
+			rte_service_component_unregister(id);
+}
 
 static int
 service_remote_launch_func(void *arg)
 {
-	RTE_SET_USED(arg);
-	service_remote_launch_flag = 1;
-	return 0;
+	__rte_atomic bool *stop = arg;
+	uint64_t start = rte_get_timer_cycles();
+
+	/* Bound the wait in case adding a busy worker blocks. */
+	while (!rte_atomic_load_explicit(stop, rte_memory_order_relaxed)) {
+		if (rte_get_timer_cycles() - start >= rte_get_timer_hz())
+			return -ETIMEDOUT;
+		rte_pause();
+	}
+	return -EAGAIN;
 }
 
 /* enable and disable a lcore for a service */
@@ -542,6 +685,18 @@ service_lcore_en_dis_able(void)
 			"Enable on invalid core did not fail");
 	TEST_ASSERT_EQUAL(-EINVAL, rte_service_map_lcore_set(sid, 100000, 0),
 			"Disable on invalid core did not fail");
+
+	TEST_ASSERT_EQUAL(rte_service_lcore_add(rte_get_main_lcore()), -EINVAL,
+			"Added main lcore to service cores");
+	TEST_ASSERT_EQUAL(rte_service_lcore_add(RTE_MAX_LCORE), -EINVAL,
+			"Added out-of-range service lcore");
+	for (unsigned int i = 0; i < RTE_MAX_LCORE; i++) {
+		if (rte_lcore_has_role(i, RTE_LCORE_ROLE_OFF) == 0)
+			continue;
+		TEST_ASSERT_EQUAL(rte_service_lcore_add(i), -EINVAL, "Added disabled lcore");
+		TEST_ASSERT(rte_lcore_has_role(i, RTE_LCORE_ROLE_OFF), "Changed disabled role");
+		break;
+	}
 
 	/* add service core to allow enabling */
 	TEST_ASSERT_EQUAL(0, rte_service_lcore_add(slcore_id),
@@ -559,15 +714,45 @@ service_lcore_en_dis_able(void)
 	TEST_ASSERT_EQUAL(0, rte_service_map_lcore_get(sid, slcore_id),
 			"Disabled core returned enabled");
 
-	/* call remote_launch to verify that app can launch ex-service lcore */
-	service_remote_launch_flag = 0;
-	rte_eal_wait_lcore(slcore_id);
-	int ret = rte_eal_remote_launch(service_remote_launch_func, NULL,
-					slcore_id);
-	TEST_ASSERT_EQUAL(0, ret, "Ex-service core remote launch failed.");
-	rte_eal_wait_lcore(slcore_id);
-	TEST_ASSERT_EQUAL(1, service_remote_launch_flag,
-			"Ex-service core function call had no effect.");
+	/* Run an application callback on the former service lcore. */
+	RTE_ATOMIC(bool) stop = false;
+	int ret;
+
+	TEST_ASSERT_SUCCESS(rte_service_lcore_del(slcore_id), "Cannot remove service lcore");
+	TEST_ASSERT_SUCCESS(rte_eal_remote_launch(service_remote_launch_func, &stop, slcore_id),
+			"Ex-service core remote launch failed");
+	ret = rte_service_lcore_add(slcore_id);
+	rte_atomic_store_explicit(&stop, true, rte_memory_order_relaxed);
+	TEST_ASSERT_EQUAL(rte_eal_wait_lcore(slcore_id), -EAGAIN, "Wrong callback result");
+	TEST_ASSERT_EQUAL(ret, -EBUSY, "Added a busy lcore");
+	TEST_ASSERT_EQUAL(rte_service_lcore_count(), 0, "Busy lcore changed role");
+	TEST_ASSERT_SUCCESS(rte_service_lcore_add(slcore_id),
+			"Idle lcore retained the previous callback error");
+
+	/* A failed start must leave the service core available for retry. */
+	uint32_t busy = rte_get_next_lcore(-1, 1, 0);
+	int default_ret;
+
+	if (busy == RTE_MAX_LCORE)
+		busy = slcore_id;
+	else
+		TEST_ASSERT_SUCCESS(rte_service_lcore_add(busy), "Cannot add second service lcore");
+	rte_atomic_store_explicit(&stop, false, rte_memory_order_relaxed);
+	TEST_ASSERT_SUCCESS(rte_eal_remote_launch(service_remote_launch_func, &stop, busy),
+			"Cannot occupy service lcore");
+	ret = rte_service_lcore_start(busy);
+	default_ret = rte_service_start_with_defaults();
+	rte_atomic_store_explicit(&stop, true, rte_memory_order_relaxed);
+	TEST_ASSERT_EQUAL(rte_eal_wait_lcore(busy), -EAGAIN, "Wrong callback result");
+	TEST_ASSERT_EQUAL(ret, -EBUSY, "Started a busy service lcore");
+	TEST_ASSERT_EQUAL(default_ret, -EBUSY, "Default setup ignored a busy lcore");
+	TEST_ASSERT_EQUAL(rte_service_lcore_stop(busy), -EALREADY,
+			"Failed start left core running");
+	TEST_ASSERT_EQUAL(rte_eal_get_lcore_state(slcore_id), WAIT, "Incomplete rollback");
+	TEST_ASSERT_EQUAL(rte_service_map_lcore_get(sid, slcore_id), 0, "Unexpected mapping");
+	TEST_ASSERT_SUCCESS(rte_service_lcore_start(busy), "Cannot retry service launch");
+	TEST_ASSERT_SUCCESS(rte_service_lcore_stop(busy), "Cannot stop service lcore");
+	rte_eal_wait_lcore(busy);
 
 	return unregister_all();
 }
@@ -575,17 +760,16 @@ service_lcore_en_dis_able(void)
 static int
 service_lcore_running_check(void)
 {
-	uint64_t calls = service_calls;
+	uint64_t calls = rte_atomic_load_explicit(&service_calls, rte_memory_order_relaxed);
+
 	rte_delay_ms(SERVICE_DELAY * 100);
-	bool service_polled = calls != service_calls;
-	return service_polled;
+	return calls != rte_atomic_load_explicit(&service_calls, rte_memory_order_relaxed);
 }
 
 static int
 service_lcore_add_del(void)
 {
-	if (!rte_lcore_is_enabled(0) || !rte_lcore_is_enabled(1) ||
-	    !rte_lcore_is_enabled(2) || !rte_lcore_is_enabled(3))
+	if (worker_count < 3)
 		return TEST_SKIPPED;
 
 	/* check initial count */
@@ -678,13 +862,12 @@ service_threaded_test(int mt_safe)
 	 * at the same time. These are passed to the unit tests through
 	 * the callback userdata parameter.
 	 */
-	uint32_t test_params[2];
-	memset(test_params, 0, sizeof(uint32_t) * 2);
+	struct service_test_params params = {0};
 
 	/* register MT safe service. */
 	struct rte_service_spec service;
 	memset(&service, 0, sizeof(struct rte_service_spec));
-	service.callback_userdata = test_params;
+	service.callback_userdata = &params;
 	snprintf(service.name, sizeof(service.name), MT_SAFE_SERVICE_NAME);
 
 	if (mt_safe) {
@@ -712,19 +895,17 @@ service_threaded_test(int mt_safe)
 	rte_service_lcore_stop(slcore_1);
 	rte_service_lcore_stop(slcore_2);
 
-	TEST_ASSERT_EQUAL(0, test_params[1],
+	rte_eal_wait_lcore(slcore_1);
+	rte_eal_wait_lcore(slcore_2);
+	TEST_ASSERT(!rte_atomic_load_explicit(&params.passed, rte_memory_order_relaxed),
 			"Service run with component runstate = 0");
 
 	/* enable backend runstate: the service should run after this */
 	rte_service_component_runstate_set(id, 1);
 
 	/* initialize to pass, see callback comment for details */
-	if (!mt_safe)
-		test_params[1] = 1;
-
-	/* wait for lcores before start() */
-	rte_eal_wait_lcore(slcore_1);
-	rte_eal_wait_lcore(slcore_2);
+	if (mt_safe == 0)
+		rte_atomic_store_explicit(&params.passed, true, rte_memory_order_relaxed);
 
 	rte_service_lcore_start(slcore_1);
 	rte_service_lcore_start(slcore_2);
@@ -734,17 +915,13 @@ service_threaded_test(int mt_safe)
 	rte_service_lcore_stop(slcore_1);
 	rte_service_lcore_stop(slcore_2);
 
-	TEST_ASSERT_EQUAL(1, test_params[1],
-			"MT Safe service not run by two cores concurrently");
-	TEST_ASSERT_EQUAL(0, rte_service_runstate_set(sid, 0),
-			"Failed to stop MT Safe service");
-
 	rte_eal_wait_lcore(slcore_1);
 	rte_eal_wait_lcore(slcore_2);
+	TEST_ASSERT_EQUAL(0, rte_service_runstate_set(sid, 0),
+			"Failed to stop MT Safe service");
 	unregister_all();
 
-	/* return the value of the callback pass_test variable to caller */
-	return test_params[1];
+	return rte_atomic_load_explicit(&params.passed, rte_memory_order_relaxed);
 }
 
 /* tests an MT SAFE service with two cores. The callback function ensures that
@@ -755,8 +932,7 @@ service_mt_safe_poll(void)
 {
 	int mt_safe = 1;
 
-	if (!rte_lcore_is_enabled(0) || !rte_lcore_is_enabled(1) ||
-	    !rte_lcore_is_enabled(2))
+	if (worker_count < 2)
 		return TEST_SKIPPED;
 
 	TEST_ASSERT_EQUAL(1, service_threaded_test(mt_safe),
@@ -772,8 +948,7 @@ service_mt_unsafe_poll(void)
 {
 	int mt_safe = 0;
 
-	if (!rte_lcore_is_enabled(0) || !rte_lcore_is_enabled(1) ||
-	    !rte_lcore_is_enabled(2))
+	if (worker_count < 2)
 		return TEST_SKIPPED;
 
 	TEST_ASSERT_EQUAL(1, service_threaded_test(mt_safe),
@@ -781,34 +956,43 @@ service_mt_unsafe_poll(void)
 	return TEST_SUCCESS;
 }
 
-static int32_t
-delay_as_a_mt_safe_service(void *args)
+struct app_lcore_params {
+	RTE_ATOMIC(bool) entered;
+	RTE_ATOMIC(bool) done;
+	RTE_ATOMIC(bool) timed_out;
+	bool ran_on_main;
+};
+
+static bool
+wait_for_flag(const __rte_atomic bool *flag)
 {
-	RTE_SET_USED(args);
-	uint32_t *params = args;
+	uint64_t start = rte_get_timer_cycles();
 
-	/* retrieve done flag and lock to add/sub */
-	uint32_t *done = &params[0];
-	RTE_ATOMIC(uint32_t) *lock = (uint32_t __rte_atomic *)&params[1];
-
-	while (!*done) {
-		rte_atomic_fetch_add_explicit(lock, 1, rte_memory_order_relaxed);
-		rte_delay_us(500);
-		if (rte_atomic_load_explicit(lock, rte_memory_order_relaxed) > 1)
-			/* pass: second core has simultaneously incremented */
-			*done = 1;
-		rte_atomic_fetch_sub_explicit(lock, 1, rte_memory_order_relaxed);
+	while (!rte_atomic_load_explicit(flag, rte_memory_order_acquire)) {
+		if (rte_get_timer_cycles() - start >= rte_get_timer_hz())
+			return false;
+		rte_pause();
 	}
-
-	return 0;
+	return true;
 }
 
 static int32_t
 delay_as_a_service(void *args)
 {
-	uint32_t *done = (uint32_t *)args;
-	while (!*done)
-		rte_delay_ms(5);
+	struct app_lcore_params *params = args;
+
+	/* Subsequent invocations measure the cost of a service iteration. */
+	if (rte_atomic_load_explicit(&params->done, rte_memory_order_relaxed))
+		return 0;
+
+	/* Keep the first call open until the main lcore attempts the second. */
+	if (rte_lcore_id() == rte_get_main_lcore()) {
+		params->ran_on_main = true;
+		return 0;
+	}
+	rte_atomic_store_explicit(&params->entered, true, rte_memory_order_release);
+	if (!wait_for_flag(&params->done))
+		rte_atomic_store_explicit(&params->timed_out, true, rte_memory_order_relaxed);
 	return 0;
 }
 
@@ -819,38 +1003,101 @@ service_run_on_app_core_func(void *arg)
 	return rte_service_run_iter_on_app_lcore(*delay_service_id, 1);
 }
 
+static int
+service_unregister_busy(void)
+{
+	struct app_lcore_params params = {0};
+	struct rte_service_spec spec = {
+		.name = "unregister",
+		.callback = delay_as_a_service,
+		.callback_userdata = &params,
+	};
+	uint32_t id;
+	uint64_t calls;
+
+	if (worker_count == 0)
+		return TEST_SKIPPED;
+	TEST_ASSERT_SUCCESS(rte_service_component_register(&spec, &id), "Cannot register");
+	TEST_ASSERT_SUCCESS(rte_service_set_stats_enable(id, 1), "Cannot enable statistics");
+	TEST_ASSERT_SUCCESS(rte_service_component_runstate_set(id, 1), "Cannot enable component");
+	TEST_ASSERT_SUCCESS(rte_service_runstate_set(id, 1), "Cannot start service");
+	TEST_ASSERT_EQUAL(rte_service_component_unregister(id), -EBUSY, "Enabled without worker");
+	TEST_ASSERT_SUCCESS(rte_service_lcore_add(slcore_id), "Cannot add worker");
+	TEST_ASSERT_SUCCESS(rte_service_map_lcore_set(id, slcore_id, 1), "Cannot map worker");
+	TEST_ASSERT_EQUAL(rte_service_component_unregister(id), -EBUSY, "Enabled with worker");
+	TEST_ASSERT_EQUAL(rte_service_get_count(), 1U, "Lost registration");
+	TEST_ASSERT_EQUAL(rte_service_map_lcore_get(id, slcore_id), 1, "Lost mapping");
+	TEST_ASSERT_EQUAL(rte_service_runstate_get(id), 1, "Lost runstate");
+	TEST_ASSERT_SUCCESS(rte_service_lcore_start(slcore_id), "Cannot start worker");
+
+	/* Always release and join the worker before returning from this scope. */
+	bool entered = wait_for_flag(&params.entered);
+	int unmap = rte_service_map_lcore_set(id, slcore_id, 0);
+	int mapped = rte_service_runstate_get(id);
+	int active = rte_service_may_be_active(id);
+	int stop = rte_service_component_runstate_set(id, 0);
+	int busy = rte_service_component_unregister(id);
+
+	rte_atomic_store_explicit(&params.done, true, rte_memory_order_release);
+	rte_service_lcore_reset_all();
+	rte_eal_wait_lcore(slcore_id);
+	TEST_ASSERT(entered && !rte_atomic_load_explicit(&params.timed_out,
+			rte_memory_order_relaxed), "Callback timed out");
+	TEST_ASSERT_SUCCESS(unmap, "Cannot unmap worker");
+	TEST_ASSERT_EQUAL(mapped, 0, "Outstanding worker counted as an application mapping");
+	TEST_ASSERT_EQUAL(active, 1, "Lost outstanding worker after unmap");
+	TEST_ASSERT_SUCCESS(stop, "Cannot stop component");
+	TEST_ASSERT_EQUAL(busy, -EBUSY, "Unregistered during callback");
+	TEST_ASSERT_SUCCESS(rte_service_attr_get(id, RTE_SERVICE_ATTR_CALL_COUNT, &calls),
+			"Cannot read statistics");
+	TEST_ASSERT_EQUAL(calls, 1, "Lost callback statistics");
+	TEST_ASSERT_SUCCESS(rte_service_component_unregister(id), "Cannot unregister after stop");
+
+	uint32_t replacement;
+
+	TEST_ASSERT_SUCCESS(rte_service_component_register(&spec, &replacement), "Cannot reuse ID");
+	TEST_ASSERT_EQUAL(replacement, id, "Expected same service ID");
+	TEST_ASSERT_EQUAL(rte_service_may_be_active(id), 0, "Replacement inherited activity");
+	TEST_ASSERT_SUCCESS(rte_service_component_runstate_set(id, 1), "Cannot enable replacement");
+	TEST_ASSERT_EQUAL(rte_service_run_iter_on_app_lcore(id, 1), -ENOEXEC,
+			"Replacement inherited application runstate");
+	TEST_ASSERT_SUCCESS(rte_service_runstate_set(id, 1), "Cannot start replacement");
+	TEST_ASSERT_SUCCESS(rte_service_run_iter_on_app_lcore(id, 1), "Cannot run replacement");
+	TEST_ASSERT_EQUAL(rte_service_may_be_active(id), 0, "Replacement stayed active");
+	TEST_ASSERT_SUCCESS(rte_service_runstate_set(id, 0), "Cannot stop replacement");
+	TEST_ASSERT_SUCCESS(rte_service_component_unregister(id), "Cannot remove replacement");
+	return TEST_SUCCESS;
+}
+
+#define SERVICE_PERF_ITERS (1U << 12)
+
 static float
 service_app_lcore_perf_measure(uint32_t id)
 {
 	/* Performance test: call in a loop, and measure tsc() */
-	const uint32_t perf_iters = (1 << 12);
 	uint64_t start = rte_rdtsc();
 	uint32_t i;
-	for (i = 0; i < perf_iters; i++) {
+	for (i = 0; i < SERVICE_PERF_ITERS; i++) {
 		int err = service_run_on_app_core_func(&id);
 		TEST_ASSERT_EQUAL(0, err, "perf test: returned run failure");
 	}
 	uint64_t end = rte_rdtsc();
 
-	return (end - start)/(float)perf_iters;
+	return (end - start) / (float)SERVICE_PERF_ITERS;
 }
 
 static int
 service_app_lcore_poll_impl(const int mt_safe)
 {
-	uint32_t params[2] = {0};
+	struct app_lcore_params params = {0};
 
 	struct rte_service_spec service;
 	memset(&service, 0, sizeof(struct rte_service_spec));
 	snprintf(service.name, sizeof(service.name), MT_SAFE_SERVICE_NAME);
-	if (mt_safe) {
-		service.callback = delay_as_a_mt_safe_service;
-		service.callback_userdata = params;
+	service.callback = delay_as_a_service;
+	service.callback_userdata = &params;
+	if (mt_safe != 0)
 		service.capabilities |= RTE_SERVICE_CAP_MT_SAFE;
-	} else {
-		service.callback = delay_as_a_service;
-		service.callback_userdata = &params;
-	}
 
 	uint32_t id;
 	TEST_ASSERT_EQUAL(0, rte_service_component_register(&service, &id),
@@ -859,22 +1106,33 @@ service_app_lcore_poll_impl(const int mt_safe)
 	rte_service_component_runstate_set(id, 1);
 	rte_service_runstate_set(id, 1);
 
-	uint32_t app_core2 = rte_get_next_lcore(slcore_id, 1, 1);
-	rte_eal_wait_lcore(app_core2);
-	int app_core2_ret = rte_eal_remote_launch(service_run_on_app_core_func,
-						  &id, app_core2);
+	TEST_ASSERT_SUCCESS(rte_eal_remote_launch(service_run_on_app_core_func, &id, slcore_id),
+			"Cannot launch application lcore");
 
-	rte_delay_ms(100);
+	bool entered = wait_for_flag(&params.entered);
+	int app_core1_ret = entered ? service_run_on_app_core_func(&id) : -ETIMEDOUT;
 
-	int app_core1_ret = service_run_on_app_core_func(&id);
+	/* The other thread still holds a temporary mapping for the unsafe service. */
+	if (mt_safe == 0)
+		rte_service_lcore_reset_all();
+	int active = rte_service_may_be_active(id);
+	int stop = rte_service_runstate_set(id, 0);
+	int busy = rte_service_component_unregister(id);
 
 	/* flag done, then wait for the spawned 2nd core to return */
-	params[0] = 1;
-	rte_eal_mp_wait_lcore();
+	rte_atomic_store_explicit(&params.done, true, rte_memory_order_release);
+	int app_core2_ret = rte_eal_wait_lcore(slcore_id);
 
-	/* core two gets launched first - and should hold the service lock */
+	TEST_ASSERT(entered && !rte_atomic_load_explicit(&params.timed_out,
+			rte_memory_order_relaxed), "Application callback timed out");
 	TEST_ASSERT_EQUAL(0, app_core2_ret,
 			"App core2 : run service didn't return zero");
+	TEST_ASSERT_EQUAL(params.ran_on_main, mt_safe != 0, "Unexpected callback on main lcore");
+	TEST_ASSERT_EQUAL(active, 1, "Application callback was not reported active");
+	TEST_ASSERT_EQUAL(rte_service_may_be_active(id), 0, "Application callback stayed active");
+	TEST_ASSERT_SUCCESS(stop, "Cannot stop application callback");
+	TEST_ASSERT_EQUAL(busy, -EBUSY, "Unregistered during application callback");
+	TEST_ASSERT_SUCCESS(rte_service_runstate_set(id, 1), "Cannot restart application callback");
 
 	if (mt_safe) {
 		/* mt safe should have both cores return 0 for success */
@@ -884,6 +1142,8 @@ service_app_lcore_poll_impl(const int mt_safe)
 		/* core one attempts to run later - should be blocked */
 		TEST_ASSERT_EQUAL(-EBUSY, app_core1_ret,
 				"MT Unsafe: App core1 didn't return -EBUSY");
+		TEST_ASSERT_EQUAL(rte_service_runstate_get(id), 0,
+				"Temporary mapping count underflowed after reset");
 	}
 
 	/* Measure performance of no-stats and with-stats. */
@@ -892,6 +1152,11 @@ service_app_lcore_poll_impl(const int mt_safe)
 	TEST_ASSERT_EQUAL(0, rte_service_set_stats_enable(id, 1),
 			"failed to enable stats for service.");
 	float cyc_with_stats = service_app_lcore_perf_measure(id);
+	uint64_t calls;
+
+	TEST_ASSERT_SUCCESS(rte_service_attr_get(id, RTE_SERVICE_ATTR_CALL_COUNT, &calls),
+			"Cannot read application lcore statistics");
+	TEST_ASSERT_EQUAL(calls, SERVICE_PERF_ITERS, "Wrong application lcore call count");
 
 	printf("perf test for %s, no stats: %0.1f, with stats %0.1f cycles/call\n",
 		mt_safe ? "MT Safe" : "MT Unsafe", cyc_no_stats, cyc_with_stats);
@@ -1001,6 +1266,20 @@ service_may_be_active(void)
 	TEST_ASSERT_EQUAL(1, service_lcore_running_check(),
 			"Service core expected to poll service but it didn't");
 
+	/* Unmapping the last service must not strand its activity bit. */
+	TEST_ASSERT_SUCCESS(rte_service_map_lcore_set(sid, slcore_id, 0), "Cannot unmap service");
+	TEST_ASSERT_EQUAL(service_ensure_stopped_with_timeout(sid), 0,
+			"Unmapped service remained active");
+	TEST_ASSERT_SUCCESS(rte_service_map_lcore_set(sid, slcore_id, 1), "Cannot remap service");
+	TEST_ASSERT_EQUAL(service_lcore_running_check(), 1, "Remapped service did not run");
+	for (unsigned int i = 0; i < 32; i++) {
+		TEST_ASSERT_SUCCESS(rte_service_set_stats_enable(sid, i % 2),
+				"Cannot change statistics collection");
+		TEST_ASSERT_SUCCESS(rte_service_set_runstate_mapped_check(sid, i % 2),
+				"Cannot change mapping check");
+	}
+	TEST_ASSERT_EQUAL(rte_service_runstate_get(sid), 1, "Lost service runstate");
+
 	/* stop the service, and wait for not-active with timeout */
 	TEST_ASSERT_EQUAL(0, rte_service_runstate_set(sid, 0),
 			"Error: Service stop returned non-zero");
@@ -1014,8 +1293,7 @@ service_may_be_active(void)
 static int
 service_active_two_cores(void)
 {
-	if (!rte_lcore_is_enabled(0) || !rte_lcore_is_enabled(1) ||
-	    !rte_lcore_is_enabled(2))
+	if (worker_count < 2)
 		return TEST_SKIPPED;
 
 	const uint32_t sid = 0;
@@ -1062,14 +1340,17 @@ static struct unit_test_suite service_tests  = {
 		TEST_CASE_ST(dummy_register, NULL, unregister_all),
 		TEST_CASE_ST(dummy_register, NULL, service_name),
 		TEST_CASE_ST(dummy_register, NULL, service_get_by_name),
+		TEST_CASE_ST(dummy_register, NULL, service_invalid_id),
 		TEST_CASE_ST(dummy_register, NULL, service_dump),
 		TEST_CASE_ST(dummy_register, NULL, service_probe_capability),
-		TEST_CASE_ST(dummy_register, NULL, service_start_stop),
+		TEST_CASE_ST(dummy_register_worker, NULL, service_start_stop),
+		TEST_CASE_ST(unregister_all, testsuite_teardown, service_unregister_busy),
+		TEST_CASE_ST(unregister_all, service_defaults_teardown, service_defaults_sparse),
 		TEST_CASE_ST(dummy_register, NULL, service_lcore_add_del),
-		TEST_CASE_ST(dummy_register, NULL, service_lcore_en_dis_able),
+		TEST_CASE_ST(dummy_register_worker, NULL, service_lcore_en_dis_able),
 		TEST_CASE_ST(dummy_register, NULL, service_mt_unsafe_poll),
 		TEST_CASE_ST(dummy_register, NULL, service_mt_safe_poll),
-		TEST_CASE_ST(dummy_register, NULL, service_may_be_active),
+		TEST_CASE_ST(dummy_register_worker, NULL, service_may_be_active),
 		TEST_CASE_ST(dummy_register, NULL, service_active_two_cores),
 		TEST_CASES_END() /**< NULL terminate unit test array */
 	}
@@ -1088,11 +1369,11 @@ static struct unit_test_suite service_perf_tests  = {
 	.setup = testsuite_setup,
 	.teardown = testsuite_teardown,
 	.unit_test_cases = {
-		TEST_CASE_ST(dummy_register, NULL, service_attr_get),
-		TEST_CASE_ST(dummy_register, NULL, service_lcore_attr_get),
-		TEST_CASE_ST(dummy_register, NULL, service_lcore_start_stop),
-		TEST_CASE_ST(dummy_register, NULL, service_app_lcore_mt_safe),
-		TEST_CASE_ST(dummy_register, NULL, service_app_lcore_mt_unsafe),
+		TEST_CASE_ST(dummy_register_worker, NULL, service_attr_get),
+		TEST_CASE_ST(dummy_register_worker, NULL, service_lcore_attr_get),
+		TEST_CASE_ST(dummy_register_worker, NULL, service_lcore_start_stop),
+		TEST_CASE_ST(dummy_register_worker, NULL, service_app_lcore_mt_safe),
+		TEST_CASE_ST(dummy_register_worker, NULL, service_app_lcore_mt_unsafe),
 		TEST_CASES_END() /**< NULL terminate unit test array */
 	}
 };

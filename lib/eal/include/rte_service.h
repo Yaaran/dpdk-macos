@@ -162,10 +162,10 @@ int32_t rte_service_runstate_set(uint32_t id, uint32_t runstate);
 int32_t rte_service_runstate_get(uint32_t id);
 
 /**
- * This function returns whether the service may be currently executing on
- * at least one lcore, or definitely is not. This function can be used to
- * determine if, after setting the service runstate to stopped, the service
- * is still executing a service lcore.
+ * Check whether a service may still be executing after its runstate has
+ * been set to stopped. This includes outstanding calls made through
+ * rte_service_run_iter_on_app_lcore() and callbacks on service lcores
+ * that have since been unmapped or removed.
  *
  * Care must be taken if calling this function when the service runstate is
  * running, since the result of this function may be incorrect by the time the
@@ -207,7 +207,7 @@ int32_t rte_service_set_runstate_mapped_check(uint32_t id, int32_t enable);
  *   on another lcore, refusing to run it and returning -EBUSY.
  * - When zero, the application takes responsibility to ensure that the service
  *   indicated by *id* is not going to be invoked by another lcore. This setting
- *   avoids atomic operations, so is likely to be more performant.
+ *   skips the callback serialization lock.
  *
  * @param id The ID of the service to run
  * @param serialize_multithread_unsafe This parameter indicates to the service
@@ -232,12 +232,15 @@ int32_t rte_service_run_iter_on_app_lcore(uint32_t id,
  *
  * Starting a core makes the core begin polling. Any services assigned to it
  * will be run as fast as possible. The application must ensure that the lcore
- * is in a launchable state: e.g. call rte_eal_lcore_wait() on the lcore_id
+ * is in a launchable state: e.g. call rte_eal_wait_lcore() on the lcore_id
  * before calling this function.
  *
  * @retval 0 Success
  * @retval -EINVAL Failed to start core. The *lcore_id* passed in is not
  *          currently assigned to be a service core.
+ * @retval -EALREADY The service core is already running.
+ * @retval -EBUSY The lcore is still executing a task.
+ * @retval -EPIPE Worker command or acknowledgment failed.
  */
 int32_t rte_service_lcore_start(uint32_t lcore_id);
 
@@ -279,24 +282,23 @@ int32_t rte_service_lcore_may_be_active(uint32_t lcore_id);
 /**
  * Adds lcore to the list of service cores.
  *
- * This functions can be used at runtime in order to modify the service core
- * mask.
+ * Only an enabled EAL worker can be assigned to service core duty.
  *
  * @retval 0 Success
  * @retval -EBUSY lcore is busy, and not available for service core duty
  * @retval -EALREADY lcore is already added to the service core list
- * @retval -EINVAL Invalid lcore provided
+ * @retval -EINVAL The lcore is the main lcore or is not an EAL worker.
  */
 int32_t rte_service_lcore_add(uint32_t lcore);
 
 /**
- * Removes lcore from the list of service cores.
+ * Removes lcore from the list of service cores and drops its mappings.
  *
- * This can fail if the core is not stopped, see rte_service_core_stop().
+ * This can fail if the core is not stopped, see rte_service_lcore_stop().
  *
  * @retval 0 Success
  * @retval -EBUSY Lcore is not stopped, stop service core before removing.
- * @retval -EINVAL failed to add lcore to service core mask.
+ * @retval -EINVAL The lcore is not a service core.
  */
 int32_t rte_service_lcore_del(uint32_t lcore);
 
@@ -315,11 +317,11 @@ int32_t rte_service_lcore_del(uint32_t lcore);
 int32_t rte_service_lcore_count(void);
 
 /**
- * Resets all service core mappings. This does not remove the service cores
- * from duty, just unmaps all services / cores, and stops() the service cores.
- * The runstate of services is not modified.
+ * Stops all service cores, removes their mappings and restores their EAL
+ * worker role. Service runstates and temporary mappings held by application
+ * lcores are preserved.
  *
- * The cores that are stopped with this call, are in WAIT state.
+ * Use rte_eal_wait_lcore() before reusing a stopped worker.
  *
  * @retval 0 Success
  */

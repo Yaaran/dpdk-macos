@@ -223,6 +223,20 @@ port_init(uint16_t port, struct rte_mempool *mp)
 	return 0;
 }
 
+static bool
+read_clocks(uint16_t port, struct timespec *sys_time, struct timespec *net_time)
+{
+	if (clock_gettime(CLOCK_REALTIME, sys_time) != 0) {
+		printf("Failed to read system time\n");
+		return false;
+	}
+	if (rte_eth_timesync_read_time(port, net_time) != 0) {
+		printf("Failed to read PTP time on port %u\n", port);
+		return false;
+	}
+	return true;
+}
+
 static void
 print_clock_info(struct ptpv2_time_receiver_ordinary *ptp)
 {
@@ -258,29 +272,21 @@ print_clock_info(struct ptpv2_time_receiver_ordinary *ptp)
 	printf("\nDelta between transmitter and receiver clocks:%"PRId64"ns\n",
 		ptp->delta);
 
-	clock_gettime(CLOCK_REALTIME, &sys_time);
-	rte_eth_timesync_read_time(ptp->current_ptp_port,
-					&net_time);
+	if (!read_clocks(ptp->current_ptp_port, &sys_time, &net_time))
+		return;
 
-	time_t ts = net_time.tv_sec;
-
-	printf("\n\nComparison between Linux kernel Time and PTP:");
+	printf("\n\nComparison between system time and PTP:");
 
 	printf("\nCurrent PTP Time: %.24s %.9ld ns",
-		ctime(&ts), net_time.tv_nsec);
+		ctime(&net_time.tv_sec), net_time.tv_nsec);
+
+	printf("\nCurrent SYS Time: %.24s %.9ld ns",
+		ctime(&sys_time.tv_sec), sys_time.tv_nsec);
 
 	nsec = (int64_t)timespec64_to_ns(&net_time) -
 		(int64_t)timespec64_to_ns(&sys_time);
-	ptp->new_adj = ns_to_timeval(nsec);
 
-	gettimeofday(&ptp->new_adj, NULL);
-
-	time_t tp = ptp->new_adj.tv_sec;
-
-	printf("\nCurrent SYS Time: %.24s %.6ld ns",
-		ctime(&tp), ptp->new_adj.tv_usec);
-
-	printf("\nDelta between PTP and Linux Kernel time:%"PRId64"ns\n",
+	printf("\nDelta between PTP and system time:%"PRId64"ns\n",
 		nsec);
 
 	printf("[Ctrl+C to quit]\n");
@@ -457,8 +463,8 @@ update_kernel_time(void)
 	int64_t nsec;
 	struct timespec net_time, sys_time;
 
-	clock_gettime(CLOCK_REALTIME, &sys_time);
-	rte_eth_timesync_read_time(ptp_data.current_ptp_port, &net_time);
+	if (!read_clocks(ptp_data.current_ptp_port, &sys_time, &net_time))
+		return;
 
 	nsec = (int64_t)timespec64_to_ns(&net_time) -
 	       (int64_t)timespec64_to_ns(&sys_time);
