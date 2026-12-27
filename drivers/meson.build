@@ -370,6 +370,7 @@ foreach subpath:subdirs
             # dependency of the .so build
             lk_deps += custom_target(lib_name + '.sym_chk',
                     command: [check_symbols, version_map.full_path(), '@INPUT@'],
+                    depend_files: map_list_symbol,
                     capture: true,
                     input: static_lib,
                     output: lib_name + '.sym_chk',

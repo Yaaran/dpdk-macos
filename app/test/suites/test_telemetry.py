@@ -62,20 +62,35 @@ def wait_for_socket(path, proc, timeout=10):
 
 class TelemetryClient:
     def __init__(self, path):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        # macOS has stream sockets only in the local domain
+        self.stream = sys.platform == "darwin"
+        self.sock = socket.socket(
+            socket.AF_UNIX,
+            socket.SOCK_STREAM if self.stream else socket.SOCK_SEQPACKET,
+        )
         self.sock.connect(path)
-        info = json.loads(self.sock.recv(1024))
+        self.buf_len = 1024
+        info = self.reply("the greeting")
         self.buf_len = info["max_output_len"]
+
+    def reply(self, cmd):
+        """Read one JSON reply. A stream socket may deliver it in pieces."""
+        reply = b""
+        while True:
+            chunk = self.sock.recv(self.buf_len)
+            reply += chunk
+            try:
+                return json.loads(reply.decode())
+            except ValueError as e:
+                if self.stream and chunk:
+                    continue
+                raise AssertionError(
+                    "invalid JSON reply for %r: %s (raw: %r)" % (cmd, e, reply)
+                )
 
     def command(self, cmd):
         self.sock.send(cmd.encode())
-        reply = self.sock.recv(self.buf_len).decode()
-        try:
-            return json.loads(reply)
-        except json.JSONDecodeError as e:
-            raise AssertionError(
-                "invalid JSON reply for %r: %s (raw: %r)" % (cmd, e, reply)
-            )
+        return self.reply(cmd)
 
     def close(self):
         self.sock.close()

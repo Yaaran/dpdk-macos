@@ -149,7 +149,7 @@ ionic_dev_tx_queue_setup(struct rte_eth_dev *eth_dev, uint16_t tx_queue_id,
 
 	offloads = tx_conf->offloads | eth_dev->data->dev_conf.txmode.offloads;
 	IONIC_PRINT(DEBUG,
-		"Configuring skt %u TX queue %u with %u buffers, offloads %jx",
+		"Configuring skt %u TX queue %u with %u buffers, offloads %" PRIx64,
 		socket_id, tx_queue_id, nb_desc, offloads);
 
 	/* Validate number of receive descriptors */
@@ -554,7 +554,7 @@ ionic_dev_rx_queue_setup(struct rte_eth_dev *eth_dev,
 
 	offloads = rx_conf->offloads | eth_dev->data->dev_conf.rxmode.offloads;
 	IONIC_PRINT(DEBUG,
-		"Configuring skt %u RX queue %u with %u buffers, offloads %jx",
+		"Configuring skt %u RX queue %u with %u buffers, offloads %" PRIx64,
 		socket_id, rx_queue_id, nb_desc, offloads);
 
 	if (!rx_conf->rx_drop_en)

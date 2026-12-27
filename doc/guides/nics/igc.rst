@@ -26,6 +26,21 @@ Driver compilation and testing
 Refer to the document :doc:`build_and_test` for details.
 
 
+macOS
+-----
+
+On Apple Silicon, the PCI bus driver accesses the I225-LMvP (``8086:5502``)
+through the PCIPass DriverKit extension.
+Check the device list in ``kernel/darwin/pcipass/devices.conf`` before deployment.
+PCIPass takes every matching device from its normal macOS driver.
+An application with exclusive use of the card can select it with ``-a``
+and let EAL select PA mode for DMA.
+
+To keep an Ethernet interface available to macOS, see :doc:`hostif`.
+On this adapter the sharing worker sorts frames by destination MAC in software.
+An application attached to that worker receives from its assigned ring.
+
+
 Sample Application Notes
 ------------------------
 

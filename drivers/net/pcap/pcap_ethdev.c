@@ -342,6 +342,7 @@ eth_pcap_rx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 	struct rte_mbuf *mbuf;
 	uint16_t num_rx = 0;
 	uint32_t rx_bytes = 0;
+	uint64_t ns_per_tick = 1;
 	pcap_t *pcap;
 
 	pp = rte_eth_devices[pcap_q->port_id].process_private;
@@ -349,6 +350,11 @@ eth_pcap_rx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 
 	if (unlikely(pcap == NULL || nb_pkts == 0))
 		return 0;
+
+	/* libpcap uses tv_usec for both microsecond and nanosecond handles. */
+	if (pcap_q->timestamp_offloading &&
+			pcap_get_tstamp_precision(pcap) == PCAP_TSTAMP_PRECISION_MICRO)
+		ns_per_tick = NS_PER_S / US_PER_S;
 
 	/* Reads the given number of packets from the pcap file one by one
 	 * and copies the packet data into a newly allocated mbuf to return.
@@ -412,13 +418,8 @@ eth_pcap_rx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 			rte_vlan_strip(mbuf);
 
 		if (pcap_q->timestamp_offloading) {
-			/*
-			 * The use of tv_usec as nanoseconds is not a bug here.
-			 * Interface is always created with nanosecond precision, and
-			 * that is how pcap API bodged in nanoseconds support.
-			 */
 			uint64_t ns = (uint64_t)header->ts.tv_sec * NSEC_PER_SEC
-				+  header->ts.tv_usec;
+				+ header->ts.tv_usec * ns_per_tick;
 
 			*RTE_MBUF_DYNFIELD(mbuf, timestamp_dynfield_offset,
 					   rte_mbuf_timestamp_t *) = ns;
@@ -696,8 +697,11 @@ open_iface_live(const char *iface, pcap_t **pcap, uint32_t snaplen)
 	}
 
 	status = pcap_set_tstamp_precision(pc, PCAP_TSTAMP_PRECISION_NANO);
+	/* Some live backends, including macOS BPF, only offer microseconds. */
+	if (status == PCAP_ERROR_TSTAMP_PRECISION_NOTSUP)
+		status = pcap_set_tstamp_precision(pc, PCAP_TSTAMP_PRECISION_MICRO);
 	if (status != 0) {
-		PMD_LOG(ERR, "%s: Could not set to ns precision: %s",
+		PMD_LOG(ERR, "%s: Could not set timestamp precision: %s",
 			iface, pcap_statustostr(status));
 		goto error;
 	}

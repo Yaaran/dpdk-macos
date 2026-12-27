@@ -852,6 +852,7 @@ dpdk_conf.set('RTE_ARCH_ARM', 1)
 dpdk_conf.set('RTE_FORCE_INTRINSICS', 1)
 
 update_flags = false
+use_compiler_isa = false
 soc_flags = []
 extra_features = []
 if dpdk_conf.get('RTE_ARCH_32')
@@ -894,7 +895,12 @@ else
         else
             soc = platform
         endif
-        if soc == 'native'
+        if soc == 'native' and is_darwin
+            # macOS has no Linux sysfs MIDR. Use the generic Arm limits
+            # and let the compiler select the host CPU or requested ISA.
+            soc_config = soc_generic
+            use_compiler_isa = cpu_instruction_set != 'generic'
+        elif soc == 'native'
             # native build
             # The script returns ['Implementer', 'Variant', 'Architecture',
             # 'Primary Part number', 'Revision']
@@ -964,13 +970,15 @@ if update_flags
     # add/overwrite flags in the proper order
     dpdk_flags = flags_common + implementer_config['flags'] + part_number_config.get('flags', []) + soc_flags
 
-    machine_args = [] # Clear previous machine args
     mcpu = part_number_config.get('mcpu', '')
     if mcpu == ''
         error('No suitable Arm mcpu name or custom mcpu definition object found.')
     endif
 
-    if mcpu.contains('mcpu_')
+    if use_compiler_isa
+        # Keep the CPU or ISA option checked in config/meson.build.
+        message('Using compiler target: @0@'.format(cpu_instruction_set))
+    elif mcpu.contains('mcpu_')
         mcpu_def = mcpu_defs.get(mcpu, {})
         if mcpu_def.keys().length() == 0
             error('Custom mcpu definition @0@ is not found.'.format(mcpu))
@@ -995,7 +1003,7 @@ if update_flags
                 error('Compiler does not support march extension @0@.'.format(ext))
             endif
         endforeach
-        machine_args += march
+        machine_args = [march]
     else
         candidate_mcpu = '-mcpu=' + mcpu
         if not cc.has_argument(candidate_mcpu)
@@ -1006,7 +1014,7 @@ if update_flags
                 candidate_mcpu = '+'.join([candidate_mcpu, flag])
             endif
         endforeach
-        machine_args += candidate_mcpu
+        machine_args = [candidate_mcpu]
     endif
 
     # apply supported compiler options

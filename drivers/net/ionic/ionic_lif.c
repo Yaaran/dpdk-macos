@@ -704,8 +704,8 @@ ionic_qcq_alloc(struct ionic_lif *lif,
 		cmb_q_base_pa = 0;
 	}
 
-	IONIC_PRINT(DEBUG, "Q-Base-PA = %#jx CQ-Base-PA = %#jx "
-		"SG-base-PA = %#jx",
+	IONIC_PRINT(DEBUG, "Q-Base-PA = %#" PRIx64 " CQ-Base-PA = %#" PRIx64
+		" SG-base-PA = %#" PRIx64,
 		q_base_pa, cq_base_pa, sg_base_pa);
 
 	ionic_q_map(&new->q, q_base, q_base_pa, cmb_q_base, cmb_q_base_pa);
@@ -1026,7 +1026,7 @@ ionic_lif_queue_identify(struct ionic_lif *lif)
 			qtype, qti->version);
 		IONIC_PRINT(DEBUG, " qtype[%d].supported = %#x",
 			qtype, qti->supported);
-		IONIC_PRINT(DEBUG, " qtype[%d].features = %#jx",
+		IONIC_PRINT(DEBUG, " qtype[%d].features = %#" PRIx64,
 			qtype, qti->features);
 		IONIC_PRINT(DEBUG, " qtype[%d].desc_sz = %d",
 			qtype, qti->desc_sz);
@@ -1289,9 +1289,9 @@ ionic_lif_txq_stats(struct ionic_tx_qcq *txq)
 {
 	struct ionic_tx_stats *stats = &txq->stats;
 
-	IONIC_PRINT(DEBUG, "TX queue %u pkts %ju tso %ju",
+	IONIC_PRINT(DEBUG, "TX queue %u pkts %" PRIu64 " tso %" PRIu64,
 		txq->qcq.q.index, stats->packets, stats->tso);
-	IONIC_PRINT(DEBUG, "TX queue %u comps %ju (%ju per)",
+	IONIC_PRINT(DEBUG, "TX queue %u comps %" PRIu64 " (%" PRIu64 " per)",
 		txq->qcq.q.index, stats->comps,
 		stats->comps ? stats->packets / stats->comps : 0);
 }
@@ -1309,7 +1309,7 @@ ionic_lif_rxq_stats(struct ionic_rx_qcq *rxq)
 {
 	struct ionic_rx_stats *stats = &rxq->stats;
 
-	IONIC_PRINT(DEBUG, "RX queue %u pkts %ju mtod %ju",
+	IONIC_PRINT(DEBUG, "RX queue %u pkts %" PRIu64 " mtod %" PRIu64,
 		rxq->qcq.q.index, stats->packets, stats->mtods);
 }
 
@@ -1401,7 +1401,7 @@ ionic_notifyq_cb(struct ionic_cq *cq, uint16_t cq_desc_index, void *cb_arg)
 	union ionic_notifyq_comp *cq_desc = &cq_desc_base[cq_desc_index];
 	struct ionic_lif *lif = cb_arg;
 
-	IONIC_PRINT(DEBUG, "Notifyq callback eid = %jd ecode = %d",
+	IONIC_PRINT(DEBUG, "Notifyq callback eid = %" PRIu64 " ecode = %d",
 		cq_desc->event.eid, cq_desc->event.ecode);
 
 	/* Have we run out of new completions to process? */
@@ -1414,7 +1414,7 @@ ionic_notifyq_cb(struct ionic_cq *cq, uint16_t cq_desc_index, void *cb_arg)
 	case IONIC_EVENT_LINK_CHANGE:
 		IONIC_PRINT(DEBUG,
 			"Notifyq IONIC_EVENT_LINK_CHANGE %s "
-			"eid=%jd link_status=%d link_speed=%d",
+			"eid=%" PRIu64 " link_status=%d link_speed=%d",
 			lif->name,
 			cq_desc->event.eid,
 			cq_desc->link_change.link_status,
@@ -1426,7 +1426,7 @@ ionic_notifyq_cb(struct ionic_cq *cq, uint16_t cq_desc_index, void *cb_arg)
 	case IONIC_EVENT_RESET:
 		IONIC_PRINT(NOTICE,
 			"Notifyq IONIC_EVENT_RESET %s "
-			"eid=%jd, reset_code=%d state=%d",
+			"eid=%" PRIu64 ", reset_code=%d state=%d",
 			lif->name,
 			cq_desc->event.eid,
 			cq_desc->reset.reset_code,
@@ -1435,7 +1435,7 @@ ionic_notifyq_cb(struct ionic_cq *cq, uint16_t cq_desc_index, void *cb_arg)
 		break;
 
 	default:
-		IONIC_PRINT(WARNING, "Notifyq bad event ecode=%d eid=%jd",
+		IONIC_PRINT(WARNING, "Notifyq bad event ecode=%d eid=%" PRIu64,
 			cq_desc->event.ecode, cq_desc->event.eid);
 		break;
 	}

@@ -7,8 +7,12 @@ import glob
 import os
 import subprocess
 import re
+import sys
 
-if os.name == 'posix':
+if sys.platform == 'darwin':
+    # The Darwin EAL places every logical CPU on socket zero.
+    print(1)
+elif os.name == 'posix':
     if os.path.isdir('/sys/devices/system/node'):
         numa_nodes = glob.glob('/sys/devices/system/node/node*')
         numa_nodes.sort(key=lambda l: int(re.findall(r'\d+', l)[0]))

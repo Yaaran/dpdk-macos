@@ -213,6 +213,11 @@ struct __rte_packed_begin idpf_virt_mem {
 #define LE32_TO_CPU(c) rte_le_to_cpu_32(c)
 #define LE64_TO_CPU(k) rte_le_to_cpu_64(k)
 
+/* The BSD macros modify their arguments. The base code expects expressions. */
+#undef NTOHS
+#undef NTOHL
+#undef HTONS
+#undef HTONL
 #define NTOHS(a) rte_be_to_cpu_16(a)
 #define NTOHL(a) rte_be_to_cpu_32(a)
 #define HTONS(a) rte_cpu_to_be_16(a)
@@ -293,6 +298,7 @@ idpf_hweight32(u32 num)
 	return bits;
 }
 
+#undef DELAY
 #define DELAY(x) rte_delay_us(x)
 #define idpf_usec_delay(x) rte_delay_us(x)
 #define idpf_msec_delay(x, y) rte_delay_us(1000 * (x))

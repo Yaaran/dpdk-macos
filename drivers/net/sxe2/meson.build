@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (C), 2025, Wuxi Stars Micro System Technologies Co., Ltd.
 
-if is_windows
-        build = false
-        reason = 'only supported on Linux'
-        subdir_done()
+if is_windows or not cc.has_header('sys/eventfd.h')
+    build = false
+    reason = 'requires eventfd for interrupts'
+    subdir_done()
 endif
 
 cflags += ['-g']

@@ -240,6 +240,7 @@ Interrupt Subsystem
 M: Harman Kalra <hkalra@marvell.com>
 F: lib/eal/include/rte_epoll.h
 F: lib/eal/*/*interrupts.*
+F: app/test/test_epoll.c
 F: app/test/test_interrupts.c
 
 Keep alive
@@ -392,6 +393,14 @@ F: kernel/freebsd/contigmem/
 FreeBSD UIO
 M: Bruce Richardson <bruce.richardson@intel.com>
 F: kernel/freebsd/nic_uio/
+
+macOS EAL (with overlaps)
+F: lib/eal/darwin/
+F: lib/log/log_darwin_init.c
+
+macOS PCIPass
+F: drivers/bus/pci/darwin/
+F: kernel/darwin/pcipass/
 
 Windows support
 M: Dmitry Kozlyuk <dmitry.kozliuk@gmail.com>
@@ -1121,6 +1130,16 @@ F: drivers/net/zxdh/
 F: doc/guides/nics/zxdh.rst
 F: doc/guides/nics/features/zxdh.ini
 
+HostIf PMD and macOS card sharing
+F: drivers/net/hostif/
+F: kernel/darwin/hostif/
+F: app/hostd/
+F: app/hostif/
+F: app/hostif-app/
+F: app/test/test_pmd_hostif.c
+F: doc/guides/nics/hostif.rst
+F: doc/guides/nics/features/hostif.ini
+
 PCAP PMD
 M: Stephen Hemminger <stephen@networkplumber.org>
 F: drivers/net/pcap/
@@ -1134,6 +1153,12 @@ F: drivers/net/tap/
 F: doc/guides/nics/tap.rst
 F: doc/guides/nics/features/tap.ini
 F: app/test/test_pmd_tap.c
+
+Thunderbolt PMD
+F: drivers/net/thunderbolt/
+F: app/test/test_pmd_thunderbolt.c
+F: doc/guides/nics/thunderbolt.rst
+F: doc/guides/nics/features/thunderbolt.ini
 
 Ring PMD
 M: Bruce Richardson <bruce.richardson@intel.com>

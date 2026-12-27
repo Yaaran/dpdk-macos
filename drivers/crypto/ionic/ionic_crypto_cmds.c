@@ -324,7 +324,7 @@ iocpt_queue_identify(struct iocpt_dev *dev)
 			qtype, qti->version);
 		IOCPT_PRINT(DEBUG, " qtype[%d].supported = %#x",
 			qtype, qti->supported);
-		IOCPT_PRINT(DEBUG, " qtype[%d].features = %#jx",
+		IOCPT_PRINT(DEBUG, " qtype[%d].features = %#" PRIx64,
 			qtype, qti->features);
 		IOCPT_PRINT(DEBUG, " qtype[%d].desc_sz = %d",
 			qtype, qti->desc_sz);
@@ -383,9 +383,9 @@ iocpt_dev_identify(struct iocpt_dev *dev)
 		dev->features |= RTE_CRYPTODEV_FF_OOP_LB_IN_SGL_OUT;
 	}
 
-	IOCPT_PRINT(INFO, "crypto.features %#jx",
+	IOCPT_PRINT(INFO, "crypto.features %#" PRIx64,
 		rte_le_to_cpu_64(ident->features));
-	IOCPT_PRINT(INFO, "crypto.features_active %#jx",
+	IOCPT_PRINT(INFO, "crypto.features_active %#" PRIx64,
 		rte_le_to_cpu_64(cfg->features));
 	IOCPT_PRINT(INFO, "crypto.queue_count[IOCPT_QTYPE_ADMINQ] %#x",
 		rte_le_to_cpu_32(cfg->queue_count[IOCPT_QTYPE_ADMINQ]));

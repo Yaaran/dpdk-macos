@@ -5,6 +5,7 @@
 #ifndef _HINIC_COMPAT_H_
 #define _HINIC_COMPAT_H_
 
+#include <errno.h>
 #include <stdint.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -216,13 +217,31 @@ static inline int hinic_mutex_destroy(pthread_mutex_t *pthreadmutex)
 static inline int hinic_mutex_lock(pthread_mutex_t *pthreadmutex)
 {
 	int err;
+#ifdef RTE_EXEC_ENV_DARWIN
+	/* macOS has no pthread_mutex_timedlock(). */
+	u64 start = rte_get_timer_cycles();
+	u64 timeout = HINIC_MUTEX_TIMEOUT * rte_get_timer_hz();
+
+	err = pthread_mutex_trylock(pthreadmutex);
+	while (err == EBUSY) {
+		rte_delay_us_sleep(1000);
+		if (rte_get_timer_cycles() - start >= timeout) {
+			err = ETIMEDOUT;
+			break;
+		}
+		err = pthread_mutex_trylock(pthreadmutex);
+	}
+#else
 	struct timespec tout;
 
-	(void)clock_gettime(CLOCK_TYPE, &tout);
+	/* pthread_mutex_timedlock() takes an absolute real-time deadline. */
+	if (clock_gettime(CLOCK_REALTIME, &tout) != 0)
+		return errno;
 
 	tout.tv_sec += HINIC_MUTEX_TIMEOUT;
 	err = pthread_mutex_timedlock(pthreadmutex, &tout);
-	if (err)
+#endif
+	if (err != 0)
 		PMD_DRV_LOG(ERR, "Mutex lock failed. (ErrorNo=%d)", err);
 
 	return err;

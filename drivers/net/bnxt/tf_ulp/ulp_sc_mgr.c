@@ -3,12 +3,12 @@
  * All rights reserved.
  */
 
-#include <sched.h>
 #include <unistd.h>
 #include <rte_common.h>
 #include <rte_cycles.h>
 #include <rte_malloc.h>
 #include <rte_log.h>
+#include <rte_thread.h>
 #include "bnxt.h"
 #include "bnxt_ulp.h"
 #include "bnxt_ulp_utils.h"
@@ -349,16 +349,16 @@ bool ulp_sc_mgr_thread_isstarted(struct bnxt_ulp_context *ctxt)
 static int ulp_sc_find_free_cpu(void)
 {
 	unsigned int lcore_id;
-	cpu_set_t dpdk_cpus, proc_cpus;
+	rte_cpuset_t dpdk_cpus, proc_cpus;
 	int cpu;
 	int rc;
 
 	CPU_ZERO(&dpdk_cpus);
 	CPU_ZERO(&proc_cpus);
 
-	/* Get process's CPU affinity mask */
-	rc = sched_getaffinity(0, sizeof(cpu_set_t), &proc_cpus);
-	if (rc)
+	/* Query the calling thread, as with sched_getaffinity(0, ...). */
+	rc = rte_thread_get_affinity_by_id(rte_thread_self(), &proc_cpus);
+	if (rc != 0)
 		return -1;
 
 	/* Collect all CPUs used by DPDK lcores */

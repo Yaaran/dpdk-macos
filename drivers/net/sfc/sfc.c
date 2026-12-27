@@ -7,6 +7,7 @@
  * for Solarflare) and Solarflare Communications, Inc.
  */
 
+#include <inttypes.h>
 /* sysconf() */
 #include <unistd.h>
 
@@ -1301,7 +1302,7 @@ sfc_probe(struct sfc_adapter *sa)
 	if (rc != 0)
 		goto fail_family;
 	sfc_log_init(sa,
-		     "family is %u, membar is %u, function control window offset is %lu",
+		     "family is %u, membar is %u, function control window offset is %" PRIu64,
 		     sa->family, mem_ebrp.ebr_index, mem_ebrp.ebr_offset);
 
 	sfc_log_init(sa, "init mem bar");

@@ -176,6 +176,11 @@ if not is_ms_compiler
         machine_args += '-mcpu=' + cpu_instruction_set
         machine_args += '-mtune=' + cpu_instruction_set
         compiler_arch_support = cc.has_argument('-mcpu=' + cpu_instruction_set)
+    elif (is_darwin and host_machine.cpu_family() == 'aarch64' and
+            cpu_instruction_set == 'native' and cc.has_argument('-mcpu=native'))
+        # Apple Clang enables the host CPU's extensions with -mcpu.
+        machine_args += '-mcpu=native'
+        compiler_arch_support = true
     else
         # Meson uses x86_64, but GCC/Clang expect x86-64.
         # See https://mesonbuild.com/Reference-tables.html#cpu-families

@@ -30,11 +30,11 @@ struct ip6_route {
 	uint8_t if_out;
 };
 
-struct ip4_route rt_ip4[RT_IPV4_MAX_RULES];
-uint32_t nb_rt_ip4;
+static struct ip4_route rt_ip4[RT_IPV4_MAX_RULES];
+static uint32_t nb_rt_ip4;
 
-struct ip6_route rt_ip6[RT_IPV4_MAX_RULES];
-uint32_t nb_rt_ip6;
+static struct ip6_route rt_ip6[RT_IPV6_MAX_RULES];
+static uint32_t nb_rt_ip6;
 
 void
 parse_rt_tokens(char **tokens, uint32_t n_tokens,

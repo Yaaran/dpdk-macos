@@ -13,7 +13,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdbool.h>
-#include <malloc.h>
+#include <stdlib.h>
 
 #include <rte_common.h>
 #include <rte_debug.h>

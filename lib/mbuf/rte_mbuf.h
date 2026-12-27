@@ -1357,9 +1357,15 @@ __rte_pktmbuf_free_extbuf(struct rte_mbuf *m)
 	if (rte_mbuf_ext_refcnt_update(m->shinfo, -1) == 0) {
 #ifdef RTE_EXEC_ENV_DARWIN
 		rte_mbuf_extbuf_free_callback_t cb = m->shinfo->free_cb;
+		uintptr_t value = (uintptr_t)cb;
 
-		if ((uintptr_t)cb < RTE_MBUF_EXT_CB_MAX)
-			cb = rte_mbuf_ext_cb_get((uintptr_t)cb);
+		if (value < RTE_MBUF_EXT_CB_MAX) {
+			/* The inline free path uses the experimental lookup internally. */
+			__rte_diagnostic_push
+			RTE_PRAGMA(GCC diagnostic ignored "-Wdeprecated-declarations")
+			cb = rte_mbuf_ext_cb_get(value);
+			__rte_diagnostic_pop
+		}
 		cb(m->buf_addr, m->shinfo->fcb_opaque);
 #else
 		m->shinfo->free_cb(m->buf_addr, m->shinfo->fcb_opaque);

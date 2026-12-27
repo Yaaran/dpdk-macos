@@ -118,6 +118,14 @@ register_client(const char *cmd __rte_unused, const char *params,
 		perror("Failed to open socket");
 		return -1;
 	}
+#ifdef __APPLE__
+	{
+		/* A client that has gone costs a failed write, not the process. */
+		int on = 1;
+
+		setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+	}
+#endif
 
 	if (connect(fd, (struct sockaddr *)&addrs, sizeof(addrs)) == -1) {
 		perror("\nClient connection error\n");

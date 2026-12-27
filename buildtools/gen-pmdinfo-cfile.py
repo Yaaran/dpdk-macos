@@ -9,7 +9,8 @@ import sys
 _, archiver, tmp_dir, archive, output, *pmdinfogen = sys.argv
 if pmdinfogen and pmdinfogen[-1] == "none":
     with open(output, "w") as empty:
-        empty.write("/* no PMD information for this object format */\n")
+        # ISO C requires a declaration even when there is no PMD information.
+        empty.write("struct rte_pmdinfo_placeholder;\n")
     sys.exit(0)
 paths = []
 if archiver == "lib":

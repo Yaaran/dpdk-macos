@@ -82,6 +82,11 @@ typedef uint64_t        s64;
 #define CPU_TO_BE32(o) rte_cpu_to_be_32(o)
 #define CPU_TO_BE64(o) rte_cpu_to_be_64(o)
 
+/* The BSD macros modify their arguments. The base code expects expressions. */
+#undef NTOHS
+#undef NTOHL
+#undef HTONS
+#undef HTONL
 #define NTOHS(a) rte_be_to_cpu_16(a)
 #define NTOHL(a) rte_be_to_cpu_32(a)
 #define HTONS(a) rte_cpu_to_be_16(a)

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Red Hat, Inc.
 
-"""Generate a version map file used by GNU or MSVC linker."""
+"""Generate a linker version map or exported symbols list."""
 
 import argparse
 import re
@@ -22,7 +22,10 @@ parser = argparse.ArgumentParser(
     formatter_class=argparse.RawDescriptionHelpFormatter,
 )
 parser.add_argument(
-    "--linker", choices=["gnu", "mingw", "mslinker", "darwin", ], required=True, help="Linker type"
+    "--linker",
+    choices=["gnu", "mingw", "mslinker", "darwin"],
+    required=True,
+    help="Linker type",
 )
 parser.add_argument(
     "--abi-version",
@@ -86,10 +89,11 @@ for file in args.source:
         symbols[node][symbol] = comment
 
 if args.linker == "darwin":
-    # ld64 exported symbols list: one C symbol per line, with its underscore
-    for key in sorted(symbols.keys()):
-        for symbol in sorted(symbols[key].keys()):
-            print(f"_{symbol}", file=args.output)
+    # ld64 ignores comments. Keep the ABI groups for check-symbols.sh.
+    for key, group in sorted(symbols.items()):
+        print(f"# {key}", file=args.output)
+        for symbol, comment in sorted(group.items()):
+            print(f"_{symbol}{comment}", file=args.output)
 elif args.linker == "mslinker":
     print("EXPORTS", file=args.output)
     for key in (ABI, "EXPERIMENTAL", "INTERNAL"):

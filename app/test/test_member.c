@@ -96,7 +96,7 @@ uint32_t test_set[NUM_SAMPLES] = {1, 2, 3, 4, 5};
 #define KEY_SIZE  4
 
 #define MAX_ENTRIES (1 << 16)
-uint8_t generated_keys[MAX_ENTRIES][KEY_SIZE];
+static uint8_t generated_keys[MAX_ENTRIES][KEY_SIZE];
 
 static struct rte_member_parameters params = {
 		.num_keys = MAX_ENTRIES,	/* Total hash table entries. */

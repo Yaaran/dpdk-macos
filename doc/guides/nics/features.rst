@@ -887,6 +887,15 @@ Linux
 Supports running on Linux.
 
 
+.. _nic_features_macos:
+
+macOS
+-----
+
+Supports running on macOS.
+See the driver guide for any required driver extension or kernel driver.
+
+
 .. _nic_features_windows:
 
 Windows

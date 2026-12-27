@@ -20,11 +20,12 @@ endif
 # included in the field Requires (after Libs.private).
 # Another requirement is to allow linking dependencies as shared libraries,
 # while linking static DPDK libraries and drivers. It is satisfied by
-# listing the static files in Libs.private with the explicit syntax -l:libfoo.a.
+# listing the static files in Libs.private with the explicit syntax -l:libfoo.a
+# or -force_load and an archive path on Darwin.
 # As a consequence, the regular DPDK libraries are already listed as static
 # in the field Libs.private. The second occurences of DPDK libraries,
 # included from Requires and used for shared library linkage case,
-# are skipped in the case of static linkage thanks to the flag --as-needed.
+# are skipped using --as-needed or, on Darwin, -dead_strip_dylibs.
 
 
 pkg.generate(name: 'dpdk-libs',
@@ -48,11 +49,11 @@ pkg.generate(name: 'DPDK', # main DPDK pkgconfig file
 Note that CFLAGS might contain an -march flag higher than typical baseline.
 This is required for a number of static inline functions in the public headers.''',
         requires: ['libdpdk-libs'],
-        libraries_private: (is_darwin ? ['-Wl,-all_load'] : ['-Wl,--whole-archive']) +
+        libraries_private: (is_darwin ? ['-Wl,-dead_strip_dylibs'] : ['-Wl,--whole-archive']) +
             dpdk_drivers + dpdk_static_libraries +
             (is_darwin ? [] : ['-Wl,--no-whole-archive']) + platform_flags
 )
 
 # For static linking with dependencies as shared libraries,
 # the internal static libraries must be flagged explicitly.
-run_command(py3, files('set-static-linker-flags.py'), check: true)
+run_command(py3, files('set-static-linker-flags.py'), host_machine.system(), check: true)

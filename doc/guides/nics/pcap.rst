@@ -13,7 +13,11 @@ For more information about the pcap library, see the
 .. note::
 
    The pcap-based PMD requires the libpcap development files to be installed.
-   This applies to all supported operating systems: Linux, FreeBSD, and Windows.
+   This applies to Linux, FreeBSD, macOS and Windows.
+   On macOS the SDK supplies the headers and the system provides libpcap.
+   File streams need no interface privileges.
+   Live streams require access to the BPF devices and an Ethernet interface.
+   The macOS loopback interface (``lo0``) uses ``DLT_NULL`` and cannot be used.
 
 
 Using the Driver from the EAL Command Line
@@ -289,8 +293,9 @@ Features and Limitations
 * The PMD will transparently insert a VLAN tag to transmitted packets
   if the mbuf has ``RTE_MBUF_F_TX_VLAN`` set.
 
-* If ``RTE_ETH_RX_OFFLOAD_TIMESTAMP`` is enabled
-  then the timestamp from the pcap file is converted to DPDK format.
+* With ``RTE_ETH_RX_OFFLOAD_TIMESTAMP`` enabled, Rx timestamps are in nanoseconds.
+  When a live capture backend only supports microsecond precision,
+  the driver converts its timestamps to nanoseconds.
 
 * In ``iface`` mode, the PMD supports link status change (LSC) notifications.
   When the application enables ``intr_conf.lsc`` in the port configuration,

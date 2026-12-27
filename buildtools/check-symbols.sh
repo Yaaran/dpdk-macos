@@ -2,72 +2,44 @@
 
 # SPDX-License-Identifier: BSD-3-Clause
 
-MAPFILE=$1
-OBJFILE=$2
-
-ROOTDIR=$(readlink -f $(dirname $(readlink -f $0))/..)
-LIST_SYMBOL=$ROOTDIR/buildtools/map-list-symbol.sh
-DUMPFILE=$(mktemp -t dpdk.${0##*/}.objdump.XXXXXX)
+set -e
+LIST_SYMBOL=$(dirname "$0")/map-list-symbol.sh
+DUMPFILE=$(mktemp -t "dpdk.${0##*/}.objdump.XXXXXX")
 trap 'rm -f "$DUMPFILE"' EXIT
-objdump -t $OBJFILE >$DUMPFILE
+objdump -t "$2" >"$DUMPFILE"
 
-ret=0
-
-for SYM in `$LIST_SYMBOL -S EXPERIMENTAL $MAPFILE |cut -d ' ' -f 3`
-do
-	if grep -q "\.text.*[[:space:]]$SYM$" $DUMPFILE &&
-		! grep -q "\.text\.experimental.*[[:space:]]$SYM$" $DUMPFILE &&
-		$LIST_SYMBOL -s $SYM $MAPFILE | grep -q EXPERIMENTAL
-	then
-		cat >&2 <<- END_OF_MESSAGE
-		$SYM is not flagged as experimental but is exported as an experimental symbol
-		Please add __rte_experimental to the definition of $SYM
-		END_OF_MESSAGE
-		ret=1
-	fi
-done
-
-for SYM in `awk '{
-	if ($2 != "l" && $4 == ".text.experimental") {
-		print $NF
+# Use stdin so the file field is always "-" even if the path contains spaces.
+# Check both commands before comparing their output, including empty maps.
+exports=$("$LIST_SYMBOL" - <"$1")
+printf '%s\n' "$exports" | awk '
+FILENAME == "-" {
+	if ($2 == "EXPERIMENTAL" || $2 == "INTERNAL")
+		exported[$3] = $2;
+	next;
+}
+$1 ~ /^[[:xdigit:]]+$/ && $2 != "l" {
+	sym = $NF;
+	section = $3 ~ /^(\.text|__TEXT,__text)/ ? $3 : $4;
+	if (section ~ /^__TEXT,__text/) {
+		# Mach-O prefixes C names with one underscore.
+		sub(/^_/, "", sym);
+	} else if (section !~ /^\.text/) {
+		next;
 	}
-}' $DUMPFILE`
-do
-	$LIST_SYMBOL -S EXPERIMENTAL -s $SYM -q $MAPFILE || {
-		cat >&2 <<- END_OF_MESSAGE
-		$SYM is flagged as experimental but is not exported as an experimental symbol
-		Please add RTE_EXPORT_EXPERIMENTAL_SYMBOL to the definition of $SYM
-		END_OF_MESSAGE
-		ret=1
-	}
-done
-
-for SYM in `$LIST_SYMBOL -S INTERNAL $MAPFILE |cut -d ' ' -f 3`
-do
-	if grep -q "\.text.*[[:space:]]$SYM$" $DUMPFILE &&
-		! grep -q "\.text\.internal.*[[:space:]]$SYM$" $DUMPFILE
-	then
-		cat >&2 <<- END_OF_MESSAGE
-		$SYM is not flagged as internal but is exported as an internal symbol
-		Please add __rte_internal to the definition of $SYM
-		END_OF_MESSAGE
-		ret=1
-	fi
-done
-
-for SYM in `awk '{
-	if ($2 != "l" && $4 == ".text.internal") {
-		print $NF
-	}
-}' $DUMPFILE`
-do
-	$LIST_SYMBOL -S INTERNAL -s $SYM -q $MAPFILE || {
-		cat >&2 <<- END_OF_MESSAGE
-		$SYM is flagged as internal but is not exported as an internal symbol
-		Please add RTE_EXPORT_INTERNAL_SYMBOL to the definition of $SYM
-		END_OF_MESSAGE
-		ret=1
-	}
-done
-
-exit $ret
+	group = "";
+	if (section == ".text.experimental" || section == "__TEXT,__text_exp")
+		group = "EXPERIMENTAL";
+	if (section == ".text.internal" || section == "__TEXT,__text_int")
+		group = "INTERNAL";
+	if (group == exported[sym])
+		next;
+	if (group != "")
+		print sym " is flagged as " tolower(group) \
+			" but lacks RTE_EXPORT_" group "_SYMBOL";
+	if (exported[sym] != "")
+		print sym " is exported as " tolower(exported[sym]) \
+			" but lacks __rte_" tolower(exported[sym]);
+	ret = 1;
+}
+END { exit ret; }
+' - "$DUMPFILE" >&2

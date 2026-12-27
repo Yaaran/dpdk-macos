@@ -40,6 +40,8 @@
 #include "bnx2x_rxtx.h"
 #include "bnx2x_logs.h"
 
+/* Darwin's <sys/param.h> defines DELAY as a loop count. */
+#undef DELAY
 #define DELAY(x) rte_delay_us(x)
 #define DELAY_MS(x) rte_delay_ms(x)
 #define usec_delay(x) DELAY(x)

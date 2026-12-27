@@ -70,7 +70,7 @@ sfc_nic_dma_register_mempool_chunk(struct rte_mempool *mp __rte_unused,
 				    &nic_base, &trgt_base, &map_len);
 	if (rc != 0) {
 		sfc_err(sa,
-			"cannot handle memory buffer VA=%p IOVA=%" PRIx64 " length=0x%" PRIx64 ": %s",
+			"cannot handle memory buffer VA=%p IOVA=%" PRIx64 " length=0x%zx: %s",
 			memhdr->addr, (uint64_t)memhdr->iova, memhdr->len,
 			rte_strerror(rc));
 		register_data->rc = rc;
@@ -78,7 +78,8 @@ sfc_nic_dma_register_mempool_chunk(struct rte_mempool *mp __rte_unused,
 	}
 
 	sfc_info(sa,
-		 "registered memory buffer VA=%p IOVA=%" PRIx64 " length=0x%" PRIx64 " -> NIC_BASE=%" PRIx64 " TRGT_BASE=%" PRIx64 " MAP_LEN=%" PRIx64,
+		 "registered memory buffer VA=%p IOVA=%" PRIx64 " length=0x%zx"
+		 " -> NIC_BASE=%" PRIx64 " TRGT_BASE=%" PRIx64 " MAP_LEN=%" PRIx64,
 		 memhdr->addr, (uint64_t)memhdr->iova, memhdr->len,
 		 (uint64_t)nic_base, (uint64_t)trgt_base, (uint64_t)map_len);
 
@@ -290,7 +291,7 @@ sfc_nic_dma_mz_map(struct sfc_adapter *sa, const struct rte_memzone *mz,
 
 	if (rc != ENOENT) {
 		sfc_err(sa,
-			"failed to map memory buffer VA=%p IOVA=%" PRIx64 " length=0x%" PRIx64 ": %s",
+			"failed to map memory buffer VA=%p IOVA=%" PRIx64 " length=0x%zx: %s",
 			mz->addr, (uint64_t)mz->iova, mz->len,
 			rte_strerror(rc));
 		return rc;
@@ -300,7 +301,7 @@ sfc_nic_dma_mz_map(struct sfc_adapter *sa, const struct rte_memzone *mz,
 				    &nic_base, &trgt_base, &map_len);
 	if (rc != 0) {
 		sfc_err(sa,
-			"cannot handle memory buffer VA=%p IOVA=%" PRIx64 " length=0x%" PRIx64 ": %s",
+			"cannot handle memory buffer VA=%p IOVA=%" PRIx64 " length=0x%zx: %s",
 			mz->addr, (uint64_t)mz->iova, mz->len,
 			rte_strerror(rc));
 		return EFAULT;
@@ -310,7 +311,7 @@ sfc_nic_dma_mz_map(struct sfc_adapter *sa, const struct rte_memzone *mz,
 				    nic_base, trgt_base, map_len);
 	if (rc != 0) {
 		sfc_err(sa,
-			"failed to add DMA region VA=%p IOVA=%" PRIx64 " length=0x%" PRIx64 ": %s",
+			"failed to add DMA region VA=%p IOVA=%" PRIx64 " length=0x%zx: %s",
 			mz->addr, (uint64_t)mz->iova, mz->len,
 			rte_strerror(rc));
 		return rc;
@@ -325,7 +326,7 @@ sfc_nic_dma_mz_map(struct sfc_adapter *sa, const struct rte_memzone *mz,
 	rc = efx_nic_dma_map(sa->nic, addr_type, mz->iova, mz->len, dma_addr);
 	if (rc != 0) {
 		sfc_err(sa,
-			"failed to map memory buffer VA=%p IOVA=%" PRIx64 " length=0x%" PRIx64 ": %s",
+			"failed to map memory buffer VA=%p IOVA=%" PRIx64 " length=0x%zx: %s",
 			mz->addr, (uint64_t)mz->iova, mz->len,
 			rte_strerror(rc));
 		return rc;

@@ -304,6 +304,8 @@ rte_pcapng_add_interface(rte_pcapng_t *self, uint16_t port, uint16_t link_type,
 		.block_type = PCAPNG_INTERFACE_BLOCK,
 		.link_type = link_type,
 		.block_length = len,
+		/* Apple libpcap treats an unlimited snap length of 0 as empty. */
+		.snap_len = UINT32_MAX,
 	};
 
 	opt = (struct pcapng_option *)(hdr + 1);

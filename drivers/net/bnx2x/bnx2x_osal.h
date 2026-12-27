@@ -8,10 +8,19 @@
 #ifndef BNX2X_OSAL_H
 #define BNX2X_OSAL_H
 
-#ifdef RTE_EXEC_ENV_FREEBSD
+#if defined(RTE_EXEC_ENV_FREEBSD) || defined(RTE_EXEC_ENV_DARWIN)
 #include <sys/stat.h>
 #else
 #include <linux/types.h>
+#endif
+
+#include <rte_byteorder.h>
+
+#ifdef RTE_EXEC_ENV_DARWIN
+#define htole16(x) rte_cpu_to_le_16(x)
+#define htole32(x) rte_cpu_to_le_32(x)
+#define le16toh(x) rte_le_to_cpu_16(x)
+#define le32toh(x) rte_le_to_cpu_32(x)
 #endif
 
 #if RTE_BYTE_ORDER == RTE_LITTLE_ENDIAN
@@ -26,7 +35,7 @@
 #undef __LITTLE_ENDIAN
 #endif
 
-#ifdef RTE_EXEC_ENV_FREEBSD
+#if defined(RTE_EXEC_ENV_FREEBSD) || defined(RTE_EXEC_ENV_DARWIN)
 #define __le16		uint16_t
 #define __le32		uint32_t
 #define __le64		uint64_t

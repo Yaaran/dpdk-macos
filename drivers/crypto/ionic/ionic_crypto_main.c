@@ -412,7 +412,8 @@ iocpt_commonq_alloc(struct iocpt_dev *dev,
 		iocpt_q_sg_map(&new->q, sg_base, sg_base_pa);
 	}
 
-	IOCPT_PRINT(DEBUG, "q_base_pa %#jx cq_base_pa %#jx sg_base_pa %#jx",
+	IOCPT_PRINT(DEBUG, "q_base_pa %#" PRIx64 " cq_base_pa %#" PRIx64
+		" sg_base_pa %#" PRIx64,
 		q_base_pa, cq_base_pa, sg_base_pa);
 
 	*comq = new;
@@ -495,7 +496,7 @@ iocpt_cryptoq_init(struct iocpt_crypto_q *cptq)
 	int err;
 
 	IOCPT_PRINT(DEBUG, "cptq_init.index %d", q->index);
-	IOCPT_PRINT(DEBUG, "cptq_init.ring_base %#jx", q->base_pa);
+	IOCPT_PRINT(DEBUG, "cptq_init.ring_base %#" PRIx64, q->base_pa);
 	IOCPT_PRINT(DEBUG, "cptq_init.ring_size %d",
 		ctx.cmd.q_init.ring_size);
 	IOCPT_PRINT(DEBUG, "cptq_init.ver %u", ctx.cmd.q_init.ver);
@@ -889,7 +890,7 @@ iocpt_probe(void *bus_dev, struct rte_device *rte_dev,
 		struct ionic_dev_bar *bar = &bars->bar[i];
 
 		IOCPT_PRINT(DEBUG,
-			"bar[%u] = { .va = %p, .pa = %#jx, .len = %lu }",
+			"bar[%u] = { .va = %p, .pa = %#" PRIx64 ", .len = %lu }",
 			i, bar->vaddr, bar->bus_addr, bar->len);
 		if (bar->vaddr == NULL) {
 			IOCPT_PRINT(ERR, "Null bar found, aborting");

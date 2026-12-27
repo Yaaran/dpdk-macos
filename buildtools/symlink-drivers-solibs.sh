@@ -10,4 +10,12 @@
 # 1. directory for installed regular libs e.g. lib64
 # 2. subdirectory of libdir where the pmds are
 
-cd ${MESON_INSTALL_DESTDIR_PREFIX}/$1 && ln -sfv $2/librte_*.so* .
+link_drivers()
+{
+	# Skip the literal pattern if no drivers matched.
+	[ -e "$1" ] || return 0
+	ln -sfv "$@" .
+}
+
+cd "${MESON_INSTALL_DESTDIR_PREFIX}/$1" || exit 1
+link_drivers "$2"/librte_*.so* && link_drivers "$2"/librte_*.dylib

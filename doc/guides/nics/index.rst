@@ -36,6 +36,7 @@ Network Interface Controller Drivers
     hinic
     hinic3
     hns3
+    hostif
     i40e
     ice
     idpf

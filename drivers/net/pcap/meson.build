@@ -12,6 +12,9 @@ sources = files(
 )
 
 ext_deps += pcap_dep
+if is_darwin
+    ext_deps += dependency('appleframeworks', modules: ['IOKit', 'CoreFoundation'])
+endif
 if is_windows
     iphlpapi_dep = cc.find_library('iphlpapi', required: true)
     if not cc.links(min_c_code, dependencies: iphlpapi_dep)

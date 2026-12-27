@@ -34,7 +34,7 @@ static struct rte_intr_handle *intr_handles[TEST_INTERRUPT_HANDLE_MAX];
 static enum test_interrupt_handle_type test_intr_type =
 				TEST_INTERRUPT_HANDLE_MAX;
 
-#ifdef RTE_EXEC_ENV_LINUX
+#if defined(RTE_EXEC_ENV_LINUX) || defined(RTE_EXEC_ENV_DARWIN)
 union intr_pipefds{
 	struct {
 		int pipefd[2];
@@ -330,7 +330,7 @@ test_interrupt_callback_1(void *arg)
 /**
  * Tests for rte_intr_enable().
  */
-static int
+static __rte_unused int
 test_interrupt_enable(void)
 {
 	struct rte_intr_handle *test_intr_handle;
@@ -393,7 +393,7 @@ test_interrupt_enable(void)
 /**
  * Tests for rte_intr_disable().
  */
-static int
+static __rte_unused int
 test_interrupt_disable(void)
 {
 	struct rte_intr_handle *test_intr_handle;
@@ -552,6 +552,8 @@ test_interrupt(void)
 		goto out;
 	}
 
+#ifdef RTE_EXEC_ENV_LINUX
+	/* an alarm is a descriptor on Linux only; elsewhere it is a kernel timer */
 	printf("Check valid alarm interrupt full path\n");
 	if (test_interrupt_full_path_check(
 		TEST_INTERRUPT_HANDLE_VALID_ALARM) < 0) {
@@ -559,6 +561,7 @@ test_interrupt(void)
 						"interrupt full path\n");
 		goto out;
 	}
+#endif
 
 	printf("start register/unregister test\n");
 	/* check if it will fail to register cb with intr_handle = NULL */
@@ -636,6 +639,8 @@ test_interrupt(void)
 	}
 	rte_delay_ms(TEST_INTERRUPT_CHECK_INTERVAL);
 
+#ifdef RTE_EXEC_ENV_LINUX
+	/* enabling writes to a UIO descriptor, which only Linux has */
 	printf("start interrupt enable/disable test\n");
 	/* check interrupt enable/disable functions */
 	if (test_interrupt_enable() < 0) {
@@ -649,6 +654,7 @@ test_interrupt(void)
 		goto out;
 	}
 	rte_delay_ms(TEST_INTERRUPT_CHECK_INTERVAL);
+#endif
 
 	printf("start interrupt close test\n");
 	if (test_interrupt_close() < 0) {

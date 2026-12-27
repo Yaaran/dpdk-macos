@@ -509,6 +509,20 @@ create_socket(char *path)
 		TMTY_LOG_LINE(ERR, "Error with socket creation, %s", strerror(errno));
 		return -1;
 	}
+#ifdef __APPLE__
+	{
+		/*
+		 * A client that has gone, such as another process that only
+		 * asked whether this socket is alive, must cost a failed write
+		 * and not the whole process. Set here and inherited by each
+		 * accepted connection: macOS refuses the option on a
+		 * connection whose other end has already closed.
+		 */
+		int on = 1;
+
+		setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+	}
+#endif
 
 	struct sockaddr_un sun = {.sun_family = AF_UNIX};
 	strlcpy(sun.sun_path, path, sizeof(sun.sun_path));

@@ -27,6 +27,19 @@ New Features
   Added the experimental ``rte_cpu_socket_id()`` function
   to map an OS logical CPU ID to the NUMA socket containing that CPU.
 
+* **Fixed native Arm builds on macOS.**
+
+  Meson now uses the compiler to target the local CPU on Apple Silicon.
+  Native builds no longer require Linux CPU identification files.
+  Use ``-Dplatform=generic`` for a portable Armv8 build.
+  ``-Dmax_numa_nodes=detect`` reports one node, as in the Darwin EAL.
+
+* **Fixed the hinic control path mutex timeout.**
+
+  The driver now passes an absolute real-time deadline to
+  ``pthread_mutex_timedlock()``. On macOS, where that function is unavailable,
+  it retries a busy mutex for up to ten seconds using the EAL timer.
+
 * **Fixed shared driver discovery on macOS.**
 
   EAL now loads ``.dylib`` drivers from directories specified with ``-d``.
@@ -57,6 +70,14 @@ New Features
   DPDK build path contains spaces. The HostIf and PCIPass build scripts
   verify the signed bundles and accept ``DRIVERKIT_BUILD`` to keep them
   outside folders where file providers add Finder metadata.
+
+* **Added Ethernet interfaces for macOS applications.**
+
+  The :doc:`HostIf PMD <../nics/hostif>` connects DPDK to the macOS network stack.
+  The ``dpdk-hostif`` worker shares a PCIPass card with macOS and assigns
+  separate queues to DPDK secondary processes.
+  The :doc:`Thunderbolt PMD <../nics/thunderbolt>` carries Ethernet frames
+  directly between Macs over Thunderbolt 5 RDMA.
 
 * **Fixed HostIf secondary queue selection on macOS.**
 
@@ -320,6 +341,11 @@ New Features
   * Updated ENETC4 VF link status reporting to use bitmask encoding.
   * Added Tx pause support for the ENETC4 VF via Rx congestion mode.
   * Added WRR Tx scheduler devarg (``enetc4_txq_wrr``) for ENETC4 VF ring weights.
+
+* **Updated pcap driver.**
+
+  Added macOS support and a fallback for live captures on interfaces
+  that only provide microsecond timestamp precision.
 
 * **Updated Solarflare network driver.**
 
