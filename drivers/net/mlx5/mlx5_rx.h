@@ -12,6 +12,7 @@
 #include <rte_mbuf.h>
 #include <rte_mempool.h>
 #include <rte_common.h>
+#include <rte_cycles.h>
 #include <rte_spinlock.h>
 
 #include <mlx5_common_mr.h>
@@ -173,6 +174,9 @@ struct __rte_cache_aligned mlx5_rxq_data {
 	uint16_t rq_win_idx_mask; /* Sliding window index wrapping mask. */
 	uint16_t rq_win_idx; /* Index of the first element in sliding window. */
 	uint32_t *rq_win_data; /* Out-of-Order completions sliding window. */
+	uint64_t poll_after; /* Not before this time after a thin poll. */
+	uint32_t poll_gap; /* Timer cycles to wait after a thin poll. */
+	uint32_t poll_wait; /* The last poll was thin: wait for poll_after. */
 };
 
 /* RX queue control descriptor. */
@@ -345,6 +349,54 @@ uint16_t mlx5_rx_burst_mprq_vec(void *dpdk_rxq, struct rte_mbuf **pkts,
 void mlx5_rxq_sync_cq(struct mlx5_rxq_data *rxq);
 
 static int mlx5_rxq_mprq_enabled(struct mlx5_rxq_data *rxq);
+
+/**
+ * Tell whether a receive queue should be left alone for now.
+ *
+ * Over Thunderbolt on Apple Silicon, a core that reads a completion queue
+ * again and again slows the device's writes into it, and the more queues are
+ * read so the worse: a spinning queue took in a third of the small frames one
+ * polled every 10 microseconds did, and two ports of four queues each, once
+ * behind, stayed at a tenth of their traffic, a few frames to every poll.
+ * A queue whose last poll returned less than half of what was asked is
+ * therefore not read again until a set time has passed; one that fills its
+ * bursts is never held. Off (gap 0) everywhere but macOS.
+ *
+ * @param rxq
+ *   Pointer to RX queue structure.
+ *
+ * @return
+ *   true if the caller should return no packets without reading the queue.
+ */
+static __rte_always_inline bool
+mlx5_rx_poll_held(struct mlx5_rxq_data *rxq)
+{
+	if (likely(rxq->poll_wait == 0))
+		return false;
+	if (rte_get_timer_cycles() < rxq->poll_after)
+		return true;
+	rxq->poll_wait = 0;
+	return false;
+}
+
+/**
+ * Note what a poll of a receive queue returned, for mlx5_rx_poll_held().
+ *
+ * @param rxq
+ *   Pointer to RX queue structure.
+ * @param got
+ *   Number of packets the poll returned.
+ * @param asked
+ *   Number of packets it was asked for.
+ */
+static __rte_always_inline void
+mlx5_rx_poll_note(struct mlx5_rxq_data *rxq, uint16_t got, uint16_t asked)
+{
+	if (likely(rxq->poll_gap == 0) || 2 * (uint32_t)got >= asked)
+		return;
+	rxq->poll_after = rte_get_timer_cycles() + rxq->poll_gap;
+	rxq->poll_wait = 1;
+}
 
 /**
  * Query LKey for an address on Rx. No need to flush local caches

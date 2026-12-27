@@ -291,6 +291,13 @@ for an additional list of options shared with other mlx5 drivers.
   configured as Multi-Packet RQ if the total number of Rx queues is
   ``rxqs_min_mprq`` or more. Disabled by default.
 
+  On macOS it is enabled by default and ``rxqs_min_mprq`` is 1:
+  over Thunderbolt, posting a buffer per packet costs much more than on a slot.
+  On a ConnectX-5 Ex, one ordinary queue received 27 of 44 million 60-byte
+  frames sent in four seconds and one Multi-Packet queue all of 51 million.
+  With 1242-byte frames both are bounded by the Thunderbolt link,
+  at 40 to 45 Gbit/s.
+
   Multi-Packet Rx Queue (MPRQ a.k.a Striding RQ) can further save PCIe bandwidth
   by posting a single large buffer for multiple packets. Instead of posting a
   buffer per packet, one large buffer is posted in order to receive multiple
@@ -618,6 +625,41 @@ for an additional list of options shared with other mlx5 drivers.
 
   Enabled by default.
 
+- ``rx_poll_gap`` parameter [int]
+
+  macOS only. After a poll of a receive queue that returned less than half
+  of the packets asked for, the queue's completion queue is not read again
+  for this many nanoseconds times the port's number of receive queues;
+  ``rte_eth_rx_burst()`` returns no packets at once in between.
+  A queue that fills its bursts is never held.
+
+  Over Thunderbolt on Apple Silicon, a core that reads a completion queue
+  again and again slows the device's writes into it,
+  and what counts is the number of such reads a second over all queues.
+  On a ConnectX-5 Ex, a flood of 4 million 60-byte frames a second into one
+  ordinary queue polled continuously lost two thirds of its frames
+  with the vector path and a fifth with the scalar path, and none with a gap of 10000.
+  The cost is latency: up to the gap times the number of queues
+  for a packet that arrives on an idle queue.
+  An application with several ports, or several processes on one device,
+  may need a larger value: the driver scales by one port's queues only.
+  0 reads the queue on every call.
+
+  10000 by default.
+
+- ``share_port`` parameter [int]
+
+  macOS only. A nonzero value leaves the port with macOS,
+  which keeps its interface, addresses and traffic,
+  and gives the application the packets its flow rules match,
+  ahead of the system's own rules:
+  the arrangement Linux has with the kernel driver.
+  Use it with isolated mode and at least one flow rule.
+  Without it the application takes the whole port
+  and the macOS interface receives nothing while it runs.
+
+  Disabled by default.
+
 - ``vf_nl_en`` parameter [int]
 
   A nonzero value enables Netlink requests from the VF to add/remove MAC
@@ -901,6 +943,21 @@ when attaching a count action for specific flow.
 The flow counter counts the number of packets received successfully
 by the port and match the specific flow rule.
 
+
+On macOS the extended statistics are read from the device's port counter groups
+through the realmlx5 kernel driver:
+the IEEE 802.3 counters and discards (``_phy`` suffix),
+the frame-size counts ``rx_64_bytes_phy`` to ``rx_8192_to_10239_bytes_phy``,
+per-priority counters ``rx_prioN_*`` and ``tx_prioN_*``,
+and the physical layer's: ``rx_pcs_symbol_err_phy``, ``rx_corrected_bits_phy``,
+``rx_err_lane_N_phy``, ``link_down_events_phy`` and what forward error correction
+corrected (``rx_fec_corrected_blocks_phy``, ``rx_fec_uncorrectable_blocks_phy``,
+``rx_fec_corrected_symbols_phy``).
+With a kernel driver that predates a group its counters read as zero.
+Other errors reading the port counters fail the extended statistics query or reset
+and leave the previous baseline intact.
+If the initial read fails at port start, the first complete sample sets the baseline.
+The plug-in module's memory is read through the same driver.
 
 Extended Statistics Counters
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1324,6 +1381,27 @@ Limitations
    If the external memory is registered by the primary process
    but has a different virtual address in the secondary process,
    unexpected error may happen.
+
+macOS
+^^^^^
+
+A secondary process has a connection of its own to the kernel driver,
+joined to the primary's: up to 63 secondary processes can attach to a port.
+A secondary can receive and send on the port's queues, read its statistics,
+and start or stop a queue; the primary configures the port and owns its flow rules.
+
+macOS loads each process at an address of its own,
+so the address of a function in the primary is not that function in a secondary.
+The free callback of a multi-packet Rx buffer (MPRQ is the default on macOS)
+is kept in shared memory and called by whichever process frees the buffer:
+on macOS the driver registers it by name with ``rte_mbuf_ext_cb_register()``
+and each process calls its own.
+The processes need not be the same program and need no special start.
+An application that attaches external buffers of its own
+to mbufs that cross processes must register its callback the same way.
+
+A primary started with ``--legacy-mem``, ``--in-memory`` or ``--no-shconf``
+cannot be joined.
 
 
 .. _mlx5_flow_create:

@@ -47,7 +47,12 @@
 #define MLX5_HWS_CNT_DCS_NUM 4
 
 /* Maximum number of extended statistics counters. */
+#ifdef RTE_EXEC_ENV_DARWIN
+/* The macOS build reads the per-priority and physical-layer groups too. */
+#define MLX5_MAX_XSTATS 160
+#else
 #define MLX5_MAX_XSTATS 64
+#endif
 
 /* Maximum Packet headers size (L2+L3+L4) for TSO. */
 #define MLX5_MAX_TSO_HEADER 192U
@@ -73,6 +78,9 @@
 /* Threshold of buffer replenishment for vectorized Rx. */
 #define MLX5_VPMD_RXQ_RPLNSH_THRESH(n) \
 	(RTE_MIN(MLX5_VPMD_RX_MAX_BURST, (unsigned int)(n) >> 2))
+
+/* macOS: default wait after an empty Rx poll, in nanoseconds. */
+#define MLX5_RX_POLL_GAP_DEFAULT 10000U
 
 /* Maximum size of burst for vectorized Rx. */
 #define MLX5_VPMD_RX_MAX_BURST 64U

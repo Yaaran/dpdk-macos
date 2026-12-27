@@ -1251,6 +1251,12 @@ free:
 
 	rte_intr_vec_list_free(intr_handle);
 
+	/*
+	 * The descriptors were the queues' event channels', which go with
+	 * the queues: leave none behind in the handle.
+	 */
+	for (i = 0; i != (unsigned int)rte_intr_nb_efd_get(intr_handle); ++i)
+		rte_intr_efds_index_set(intr_handle, i, -1);
 	rte_intr_nb_efd_set(intr_handle, 0);
 }
 
@@ -1433,7 +1439,12 @@ mlx5_mprq_buf_init(struct rte_mempool *mp, void *opaque_arg,
 	rte_atomic_store_explicit(&buf->refcnt, 1, rte_memory_order_relaxed);
 	for (j = 0; j != strd_n; ++j) {
 		shinfo = &buf->shinfos[j];
+#ifdef RTE_EXEC_ENV_DARWIN
+		/* What stands for it in every process, not this one's address. */
+		shinfo->free_cb = mlx5_os_mprq_free_cb();
+#else
 		shinfo->free_cb = mlx5_mprq_buf_free_cb;
+#endif
 		shinfo->fcb_opaque = buf;
 	}
 }
@@ -2115,6 +2126,13 @@ mlx5_rxq_new(struct rte_eth_dev *dev, uint16_t idx, uint16_t desc,
 	tmpl->rxq.mp = first_mp;
 	tmpl->rxq.elts_n = log2above(desc);
 	tmpl->rxq.rq_repl_thresh = MLX5_VPMD_RXQ_RPLNSH_THRESH(desc_n);
+	/*
+	 * What slows the device is the number of thin polls a second over all
+	 * the queues, so each queue of many waits that many times longer.
+	 */
+	tmpl->rxq.poll_gap = (uint32_t)((uint64_t)priv->config.rx_poll_gap *
+					RTE_MAX(1u, priv->rxqs_n) *
+					rte_get_timer_hz() / NS_PER_S);
 	tmpl->rxq.elts = (struct rte_mbuf *(*)[])(tmpl + 1);
 	tmpl->rxq.mprq_bufs = (struct mlx5_mprq_buf *(*)[])(*tmpl->rxq.elts + desc_n);
 	tmpl->rxq.idx = idx;

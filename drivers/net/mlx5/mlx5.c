@@ -140,6 +140,12 @@
 /* Device parameter to enable hardware Rx vector. */
 #define MLX5_RX_VEC_EN "rx_vec_en"
 
+/*
+ * macOS: how long, in nanoseconds, a receive queue found empty is left
+ * alone before its completion queue is read again. 0 reads it every call.
+ */
+#define MLX5_RX_POLL_GAP "rx_poll_gap"
+
 /* Allow L3 VXLAN flow creation. */
 #define MLX5_L3_VXLAN_EN "l3_vxlan_en"
 
@@ -550,6 +556,28 @@ mlx5_flow_aging_init(struct mlx5_dev_ctx_shared *sh)
 void
 mlx5_flow_counter_mode_config(struct rte_eth_dev *dev __rte_unused)
 {
+#ifdef RTE_EXEC_ENV_DARWIN
+	/*
+	 * Counters come in blocks that are read whole into memory at
+	 * intervals, which is what lets a rule age, where the card offers
+	 * blocks and reading them so and the driver lets a process have
+	 * them. Otherwise a counter is an object of its own, read when it
+	 * is asked for.
+	 */
+	struct mlx5_priv *darwin_priv = dev->data->dev_private;
+	struct mlx5_dev_ctx_shared *darwin_sh = darwin_priv->sh;
+	const struct mlx5_hca_attr *darwin_attr =
+		&darwin_sh->cdev->config.hca_attr;
+	bool darwin_fallback = !darwin_attr->flow_counters_dump ||
+		!(darwin_attr->flow_counter_bulk_alloc_bitmap & 0x4) ||
+		!darwin_sh->config.dv_flow_en;
+
+	if (darwin_sh->refcnt == 1)
+		darwin_sh->sws_cmng.counter_fallback = darwin_fallback;
+	DRV_LOG(INFO, "Flow counters of port %u: %s.", dev->data->port_id,
+		darwin_sh->sws_cmng.counter_fallback ? "one to an object" :
+		"in blocks");
+#endif
 #ifdef HAVE_IBV_FLOW_DV_SUPPORT
 	struct mlx5_priv *priv = dev->data->dev_private;
 	struct mlx5_dev_ctx_shared *sh = priv->sh;
@@ -2401,10 +2429,15 @@ mlx5_dev_close(struct rte_eth_dev *dev)
 	if (rte_eal_process_type() == RTE_PROC_SECONDARY) {
 		if (!priv)
 			DRV_LOG(WARNING, "primary process is already closed");
+#ifdef RTE_EXEC_ENV_DARWIN
+		/* The port owns one mapping even if rebuilding the queue table failed. */
+		mlx5_os_secondary_detach(dev);
+#else
 		/* Check if process_private released. */
 		if (!dev->process_private)
 			return 0;
 		mlx5_tx_uar_uninit_secondary(dev);
+#endif
 		mlx5_proc_priv_uninit(dev);
 		rte_eth_dev_release_port(dev);
 		return 0;
@@ -2484,6 +2517,12 @@ mlx5_dev_close(struct rte_eth_dev *dev)
 	mlx5_proc_priv_uninit(dev);
 	if (priv->drop_queue.hrxq)
 		mlx5_drop_action_destroy(dev);
+#ifdef RTE_EXEC_ENV_DARWIN
+	if (priv->root_drop_action != NULL) {
+		mlx5_flow_os_destroy_flow_action(priv->root_drop_action);
+		priv->root_drop_action = NULL;
+	}
+#endif
 	mlx5_q_counters_destroy(dev);
 	mlx5_mprq_free_mp(dev);
 	mlx5_os_free_shared_dr(priv);
@@ -2849,6 +2888,8 @@ mlx5_port_args_check_handler(const char *key, const char *val, void *opaque)
 		DRV_LOG(WARNING, "%s: deprecated parameter, ignored", key);
 	} else if (strcmp(MLX5_RX_VEC_EN, key) == 0) {
 		config->rx_vec_en = !!tmp;
+	} else if (strcmp(MLX5_RX_POLL_GAP, key) == 0) {
+		config->rx_poll_gap = tmp;
 	} else if (strcmp(MLX5_MAX_DUMP_FILES_NUM, key) == 0) {
 		config->max_dump_files_num = tmp;
 	} else if (strcmp(MLX5_LRO_TIMEOUT_USEC, key) == 0) {
@@ -2901,6 +2942,7 @@ mlx5_port_args_config(struct mlx5_priv *priv, struct mlx5_kvargs_ctrl *mkvlist,
 		MLX5_TXQ_MAX_INLINE_LEN,
 		MLX5_TX_VEC_EN,
 		MLX5_RX_VEC_EN,
+		MLX5_RX_POLL_GAP,
 		MLX5_REPRESENTOR,
 		MLX5_MAX_DUMP_FILES_NUM,
 		MLX5_LRO_TIMEOUT_USEC,
@@ -2915,12 +2957,24 @@ mlx5_port_args_config(struct mlx5_priv *priv, struct mlx5_kvargs_ctrl *mkvlist,
 	config->mps = MLX5_ARG_UNSET;
 	config->cqe_comp = 1;
 	config->rx_vec_en = 1;
+#ifdef RTE_EXEC_ENV_DARWIN
+	config->rx_poll_gap = MLX5_RX_POLL_GAP_DEFAULT;
+#endif
 	config->txq_inline_max = MLX5_ARG_UNSET;
 	config->txq_inline_min = MLX5_ARG_UNSET;
 	config->txq_inline_mpw = MLX5_ARG_UNSET;
 	config->txqs_inline = MLX5_ARG_UNSET;
 	config->mprq.max_memcpy_len = MLX5_MPRQ_MEMCPY_DEFAULT_LEN;
 	config->mprq.min_rxqs_num = MLX5_MPRQ_MIN_RXQS;
+#ifdef RTE_EXEC_ENV_DARWIN
+	/*
+	 * Over Thunderbolt a buffer for each packet costs far more than on
+	 * a slot: one queue of them lost a third of a flood of 11 million
+	 * small frames a second, one multi-packet queue none of 13 million.
+	 */
+	config->mprq.enabled = 1;
+	config->mprq.min_rxqs_num = 1;
+#endif
 	config->mprq.log_stride_num = MLX5_MPRQ_DEFAULT_LOG_STRIDE_NUM;
 	config->mprq.log_stride_size = MLX5_ARG_UNSET;
 	config->log_hp_size = MLX5_ARG_UNSET;
@@ -3013,6 +3067,7 @@ mlx5_port_args_config(struct mlx5_priv *priv, struct mlx5_kvargs_ctrl *mkvlist,
 	DRV_LOG(DEBUG, "\"cqe_comp_fmt\" is %u.", config->cqe_comp_fmt);
 	DRV_LOG(DEBUG, "\"enh_cqe_comp\" is %u.", config->enh_cqe_comp);
 	DRV_LOG(DEBUG, "\"rx_vec_en\" is %u.", config->rx_vec_en);
+	DRV_LOG(DEBUG, "\"rx_poll_gap\" is %u.", config->rx_poll_gap);
 	DRV_LOG(DEBUG, "Standard \"delay_drop\" is %u.",
 		config->std_delay_drop);
 	DRV_LOG(DEBUG, "Hairpin \"delay_drop\" is %u.", config->hp_delay_drop);
@@ -3097,6 +3152,7 @@ mlx5_port_args_set_used(const char *name, uint16_t port_id,
 		MLX5_TXQ_MAX_INLINE_LEN,
 		MLX5_TX_VEC_EN,
 		MLX5_RX_VEC_EN,
+		MLX5_RX_POLL_GAP,
 		MLX5_REPRESENTOR,
 		MLX5_MAX_DUMP_FILES_NUM,
 		MLX5_LRO_TIMEOUT_USEC,

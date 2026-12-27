@@ -758,6 +758,17 @@ mlx5_dev_set_mtu(struct rte_eth_dev *dev, uint16_t mtu)
 			dev->data->port_id, mtu);
 		return 0;
 	}
+#ifdef RTE_EXEC_ENV_DARWIN
+	/*
+	 * The interface is macOS's as well: one that already carries frames
+	 * this large is left as it is.
+	 */
+	if (kern_mtu > mtu) {
+		DRV_LOG(DEBUG, "port %u interface MTU %u is enough for %u",
+			dev->data->port_id, kern_mtu, mtu);
+		return 0;
+	}
+#endif
 
 	/* Set kernel interface MTU first. */
 	ret = mlx5_set_mtu(dev, mtu);

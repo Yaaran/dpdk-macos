@@ -4658,6 +4658,11 @@ flow_dv_port_id_action_resource_register
 		.data = ref,
 	};
 
+	/* An OS port that has no such actions makes no list of them. */
+	if (priv->sh->port_id_action_list == NULL)
+		return rte_flow_error_set(error, ENOTSUP,
+					  RTE_FLOW_ERROR_TYPE_ACTION, NULL,
+					  "sending to another port is not supported");
 	entry = mlx5_list_register(priv->sh->port_id_action_list, &ctx);
 	if (!entry)
 		return -rte_errno;
@@ -4705,6 +4710,13 @@ mlx5_flow_dv_push_vlan_create_cb(void *tool_ctx, void *cb_ctx)
 		domain = sh->rx_domain;
 	else
 		domain = sh->tx_domain;
+#ifdef RTE_EXEC_ENV_DARWIN
+	/* The steering engine's domains, which are not kept in sh. */
+	domain = ref->ft_type == MLX5DV_FLOW_TABLE_TYPE_NIC_TX ?
+		 mlx5_os_dr_tx_domain(sh->cdev->ctx) :
+		 ref->ft_type == MLX5DV_FLOW_TABLE_TYPE_NIC_RX ?
+		 mlx5_os_dr_domain(sh->cdev->ctx) : NULL;
+#endif
 	ret = mlx5_flow_os_create_flow_action_push_vlan(domain, ref->vlan_tag,
 							&resource->action);
 	if (ret) {
@@ -7393,7 +7405,7 @@ flow_dv_validate_attributes(struct rte_eth_dev *dev,
 	uint32_t lowest_priority = mlx5_get_lowest_priority(dev, attributes);
 	int ret = 0;
 
-#ifndef HAVE_MLX5DV_DR
+#if !defined(HAVE_MLX5DV_DR) && !defined(RTE_EXEC_ENV_DARWIN)
 	RTE_SET_USED(tunnel);
 	RTE_SET_USED(grp_info);
 	if (attributes->group)
@@ -7404,12 +7416,34 @@ flow_dv_validate_attributes(struct rte_eth_dev *dev,
 #else
 	uint32_t table = 0;
 
+#ifdef RTE_EXEC_ENV_DARWIN
+	/* Groups above 0 are the steering engine's, where there is one. */
+	if (attributes->group &&
+	    (attributes->transfer ||
+	     mlx5_os_dr_domain(priv->sh->cdev->ctx) == NULL))
+		return rte_flow_error_set(error, ENOTSUP,
+					  RTE_FLOW_ERROR_TYPE_ATTR_GROUP,
+					  NULL,
+					  "groups are not supported");
+	/* And every egress rule, group 0 too: the port's first transmit table is the driver's. */
+	if (attributes->egress &&
+	    mlx5_os_dr_tx_domain(priv->sh->cdev->ctx) == NULL)
+		return rte_flow_error_set(error, ENOTSUP,
+					  RTE_FLOW_ERROR_TYPE_ATTR_EGRESS,
+					  NULL,
+					  "egress rules are not supported");
+#endif
+
 	ret = mlx5_flow_group_to_table(dev, tunnel, attributes->group, &table,
 				       grp_info, error);
 	if (ret)
 		return ret;
 	if (!table)
 		ret = MLX5DV_DR_ACTION_FLAGS_ROOT_LEVEL;
+#ifdef RTE_EXEC_ENV_DARWIN
+	if (attributes->egress)
+		ret = 0;
+#endif
 #endif
 	if (attributes->priority != MLX5_FLOW_LOWEST_PRIO_INDICATOR &&
 	    attributes->priority > lowest_priority)
@@ -11845,7 +11879,27 @@ mlx5_flow_dv_tbl_create_cb(void *tool_ctx, void *cb_ctx)
 		domain = sh->tx_domain;
 	else
 		domain = sh->rx_domain;
+#ifdef RTE_EXEC_ENV_DARWIN
+	/* The steering engine's domain, made at the first table that needs it. */
+	if (key.level != 0 && !key.is_fdb)
+		domain = key.is_egress ? mlx5_os_dr_tx_domain(sh->cdev->ctx) :
+					 mlx5_os_dr_domain(sh->cdev->ctx);
+#endif
 	ret = mlx5_flow_os_create_flow_tbl(domain, key.level, &tbl->obj);
+#ifdef RTE_EXEC_ENV_DARWIN
+	/*
+	 * Egress group 0: what the send queues send goes through it first.
+	 * The table of what hairpin rules do on the way out: the hairpin
+	 * send queues go into it, there being no rule that could send them.
+	 */
+	if (!ret && key.is_egress &&
+	    (key.level == 1 || key.level == MLX5_HAIRPIN_TX_TABLE + 1) &&
+	    mlx5_os_dr_tx_enter(sh->cdev->ctx, tbl->obj, key.level != 1)) {
+		mlx5_flow_os_destroy_flow_tbl(tbl->obj);
+		tbl->obj = NULL;
+		ret = -ENOTSUP;
+	}
+#endif
 	if (ret) {
 		rte_flow_error_set(error, ENOMEM,
 				   RTE_FLOW_ERROR_TYPE_UNSPECIFIED,
@@ -11861,6 +11915,9 @@ mlx5_flow_dv_tbl_create_cb(void *tool_ctx, void *cb_ctx)
 					   RTE_FLOW_ERROR_TYPE_UNSPECIFIED,
 					   NULL,
 					   "cannot create flow jump action");
+#ifdef RTE_EXEC_ENV_DARWIN
+			mlx5_os_dr_tx_leave(sh->cdev->ctx, tbl->obj);
+#endif
 			mlx5_flow_os_destroy_flow_tbl(tbl->obj);
 			mlx5_ipool_free(sh->ipool[MLX5_IPOOL_JUMP], idx);
 			return NULL;
@@ -11881,6 +11938,9 @@ mlx5_flow_dv_tbl_create_cb(void *tool_ctx, void *cb_ctx)
 				   NULL,
 				   "cannot create tbl matcher list");
 		mlx5_flow_os_destroy_flow_action(tbl_data->jump.action);
+#ifdef RTE_EXEC_ENV_DARWIN
+		mlx5_os_dr_tx_leave(sh->cdev->ctx, tbl->obj);
+#endif
 		mlx5_flow_os_destroy_flow_tbl(tbl->obj);
 		mlx5_ipool_free(sh->ipool[MLX5_IPOOL_JUMP], idx);
 		return NULL;
@@ -12018,6 +12078,9 @@ mlx5_flow_dv_tbl_remove_cb(void *tool_ctx, struct mlx5_list_entry *entry)
 		    container_of(entry, struct mlx5_flow_tbl_data_entry, entry);
 
 	MLX5_ASSERT(entry && sh);
+#ifdef RTE_EXEC_ENV_DARWIN
+	mlx5_os_dr_tx_leave(sh->cdev->ctx, tbl_data->tbl.obj);
+#endif
 	if (tbl_data->jump.action)
 		mlx5_flow_os_destroy_flow_action(tbl_data->jump.action);
 	if (tbl_data->tbl.obj)
@@ -13129,6 +13192,11 @@ flow_dv_dest_array_resource_register(struct rte_eth_dev *dev,
 		.data = ref,
 	};
 
+	/* An OS port that has no such actions makes no list of them. */
+	if (priv->sh->dest_array_list == NULL)
+		return rte_flow_error_set(error, ENOTSUP,
+					  RTE_FLOW_ERROR_TYPE_ACTION, NULL,
+					  "a copy to several destinations is not supported");
 	entry = mlx5_list_register(priv->sh->dest_array_list, &ctx);
 	if (!entry)
 		return -rte_errno;
@@ -15154,6 +15222,11 @@ flow_dv_translate(struct rte_eth_dev *dev,
 				       &grp_info, error);
 	if (ret)
 		return ret;
+#ifdef RTE_EXEC_ENV_DARWIN
+	/* Egress group 0 is an engine table like the rest: one further on. */
+	if (attr->egress)
+		table++;
+#endif
 	dev_flow->dv.group = table;
 	if (attr->transfer)
 		mhdr_res->ft_type = MLX5DV_FLOW_TABLE_TYPE_FDB;
@@ -15525,6 +15598,10 @@ flow_dv_translate(struct rte_eth_dev *dev,
 						       &grp_info, error);
 			if (ret)
 				return ret;
+#ifdef RTE_EXEC_ENV_DARWIN
+			if (attr->egress)
+				table++;
+#endif
 			tbl = mlx5_flow_dv_tbl_resource_get(dev, table, attr->egress,
 							    attr->transfer,
 							    dev_flow->external,
@@ -16178,6 +16255,18 @@ flow_dv_apply(struct rte_eth_dev *dev, struct rte_flow *flow,
 				dv->actions[n++] = dv->group ?
 					priv->sh->dr_drop_action :
 					priv->root_drop_action;
+#elif defined(RTE_EXEC_ENV_DARWIN)
+				/* The rule itself drops: no queue is needed. */
+				if (priv->root_drop_action == NULL &&
+				    mlx5_flow_os_create_flow_action_drop
+						(&priv->root_drop_action) != 0) {
+					err = rte_errno;
+					rte_flow_error_set(error, err,
+						RTE_FLOW_ERROR_TYPE_ACTION, NULL,
+						"cannot make the drop action");
+					goto error;
+				}
+				dv->actions[n++] = priv->root_drop_action;
 #else
 				/* For DV we use the explicit drop queue. */
 				MLX5_ASSERT(priv->drop_queue.hrxq);
@@ -19012,6 +19101,11 @@ flow_dv_create_def_policy(struct rte_eth_dev *dev)
 		if (!priv->sh->config.dv_esw_en &&
 		    i == MLX5_MTR_DOMAIN_TRANSFER)
 			continue;
+#ifdef RTE_EXEC_ENV_DARWIN
+		/* Receive only: there is no transmit domain on macOS yet. */
+		if (i == MLX5_MTR_DOMAIN_EGRESS && priv->sh->tx_domain == NULL)
+			continue;
+#endif
 		if (__flow_dv_create_domain_def_policy(dev, i)) {
 			DRV_LOG(ERR, "Failed to create default policy");
 			/* Rollback the created default policies for others. */
@@ -20286,6 +20380,11 @@ flow_dv_validate_mtr_policy_acts(struct rte_eth_dev *dev,
 
 	if (!dev_conf->dv_esw_en)
 		def_domain &= ~MLX5_MTR_DOMAIN_TRANSFER_BIT;
+#ifdef RTE_EXEC_ENV_DARWIN
+	/* Receive only: there is no transmit domain on macOS yet. */
+	if (priv->sh->tx_domain == NULL)
+		def_domain &= ~MLX5_MTR_DOMAIN_EGRESS_BIT;
+#endif
 	*domain_bitmap = def_domain;
 	/* Red color could only support DROP action. */
 	if (!actions[RTE_COLOR_RED] ||

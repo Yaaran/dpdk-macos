@@ -19,8 +19,17 @@
 #include <rte_hexdump.h>
 #include <rte_errno.h>
 #include <rte_memcpy.h>
+#include <rte_memzone.h>
+#include <rte_eal_memconfig.h>
+#include <rte_string_fns.h>
+#include <rte_stdatomic.h>
 
 #include "mbuf_log.h"
+
+#ifdef RTE_EXEC_ENV_DARWIN
+/* The name of this library's own free callback, of pinned buffers. */
+#define MBUF_EXT_CB_PINNED "rte_pktmbuf_pinned"
+#endif
 
 RTE_LOG_REGISTER_DEFAULT(mbuf_logtype, INFO);
 
@@ -144,6 +153,9 @@ struct rte_pktmbuf_extmem_init_ctx {
 	unsigned int ext_num; /* number of descriptors in array. */
 	unsigned int ext; /* loop descriptor index. */
 	size_t off; /* loop buffer offset. */
+#ifdef RTE_EXEC_ENV_DARWIN
+	rte_mbuf_extbuf_free_callback_t free_cb; /* stands for the callback. */
+#endif
 };
 
 /**
@@ -219,10 +231,111 @@ __rte_pktmbuf_init_extmem(struct rte_mempool *mp,
 	/* init external buffer shared info items */
 	shinfo = RTE_PTR_ADD(m, mbuf_size);
 	m->shinfo = shinfo;
+#ifdef RTE_EXEC_ENV_DARWIN
+	shinfo->free_cb = ctx->free_cb;
+#else
 	shinfo->free_cb = rte_pktmbuf_free_pinned_extmem;
+#endif
 	shinfo->fcb_opaque = m;
 	rte_mbuf_ext_refcnt_set(shinfo, 1);
 }
+
+#ifdef RTE_EXEC_ENV_DARWIN
+/*
+ * Free callbacks of external buffers by name. The names are in memory every
+ * process shares, a name's place there being the value that stands for the
+ * callback; the functions are in a table of this process.
+ */
+#define MBUF_EXT_CB_MZ "rte_mbuf_ext_cb"
+#define MBUF_EXT_CB_NAME 32
+
+struct mbuf_ext_cb_names {
+	char name[RTE_MBUF_EXT_CB_MAX][MBUF_EXT_CB_NAME];
+};
+
+static RTE_ATOMIC(rte_mbuf_extbuf_free_callback_t) mbuf_ext_cb[RTE_MBUF_EXT_CB_MAX];
+
+/* The shared names, made on first use. Called with the tailq lock held. */
+static struct mbuf_ext_cb_names *
+mbuf_ext_cb_names(bool create)
+{
+	const struct rte_memzone *mz = rte_memzone_lookup(MBUF_EXT_CB_MZ);
+
+	if (mz == NULL && create) {
+		mz = rte_memzone_reserve(MBUF_EXT_CB_MZ,
+					 sizeof(struct mbuf_ext_cb_names),
+					 SOCKET_ID_ANY, 0);
+		if (mz != NULL)
+			memset(mz->addr, 0, sizeof(struct mbuf_ext_cb_names));
+	}
+	return mz != NULL ? mz->addr : NULL;
+}
+
+RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_mbuf_ext_cb_register, 26.11)
+rte_mbuf_extbuf_free_callback_t
+rte_mbuf_ext_cb_register(const char *name, rte_mbuf_extbuf_free_callback_t cb)
+{
+	struct mbuf_ext_cb_names *names;
+	unsigned int i, found = 0;
+
+	if (name == NULL || cb == NULL || name[0] == '\0' ||
+	    strlen(name) >= MBUF_EXT_CB_NAME) {
+		rte_errno = EINVAL;
+		return NULL;
+	}
+	rte_mcfg_tailq_write_lock();
+	names = mbuf_ext_cb_names(true);
+	/* Place 0 is never given: a null callback stays null. */
+	for (i = 1; names != NULL && i != RTE_MBUF_EXT_CB_MAX && found == 0; ++i) {
+		if (names->name[i][0] == '\0')
+			strlcpy(names->name[i], name, MBUF_EXT_CB_NAME);
+		if (strcmp(names->name[i], name) == 0)
+			found = i;
+	}
+	rte_mcfg_tailq_write_unlock();
+	if (found == 0) {
+		rte_errno = names == NULL ? ENOMEM : ENOSPC;
+		return NULL;
+	}
+	rte_atomic_store_explicit(&mbuf_ext_cb[found], cb, rte_memory_order_release);
+	return (rte_mbuf_extbuf_free_callback_t)(uintptr_t)found;
+}
+
+static void
+mbuf_ext_cb_unknown(void *addr, void *opaque __rte_unused)
+{
+	MBUF_LOG(ERR, "external buffer %p leaked: its free callback is not registered in this process",
+		 addr);
+}
+
+RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_mbuf_ext_cb_get, 26.11)
+rte_mbuf_extbuf_free_callback_t
+rte_mbuf_ext_cb_get(uintptr_t value)
+{
+	rte_mbuf_extbuf_free_callback_t cb = NULL;
+
+	if (value != 0 && value < RTE_MBUF_EXT_CB_MAX)
+		cb = rte_atomic_load_explicit(&mbuf_ext_cb[value],
+					      rte_memory_order_acquire);
+	if (cb == NULL && value != 0 && value < RTE_MBUF_EXT_CB_MAX) {
+		/* This library's own, in a process that made no such pool. */
+		struct mbuf_ext_cb_names *names;
+		bool own;
+
+		rte_mcfg_tailq_read_lock();
+		names = mbuf_ext_cb_names(false);
+		own = names != NULL &&
+		      strcmp(names->name[value], MBUF_EXT_CB_PINNED) == 0;
+		rte_mcfg_tailq_read_unlock();
+		if (own) {
+			cb = rte_pktmbuf_free_pinned_extmem;
+			rte_atomic_store_explicit(&mbuf_ext_cb[value], cb,
+						  rte_memory_order_release);
+		}
+	}
+	return cb != NULL ? cb : mbuf_ext_cb_unknown;
+}
+#endif /* RTE_EXEC_ENV_DARWIN */
 
 /* Helper to create a mbuf pool with given mempool ops name*/
 RTE_EXPORT_SYMBOL(rte_pktmbuf_pool_create_by_ops)
@@ -371,6 +484,15 @@ rte_pktmbuf_pool_create_extbuf(const char *name, unsigned int n,
 		.ext = 0,
 		.off = 0,
 	};
+#ifdef RTE_EXEC_ENV_DARWIN
+	init_ctx.free_cb = rte_mbuf_ext_cb_register(MBUF_EXT_CB_PINNED,
+					rte_pktmbuf_free_pinned_extmem);
+	if (init_ctx.free_cb == NULL) {
+		MBUF_LOG(ERR, "cannot register the free callback of pinned buffers");
+		rte_mempool_free(mp);
+		return NULL;
+	}
+#endif
 	rte_mempool_obj_iter(mp, __rte_pktmbuf_init_extmem, &init_ctx);
 
 	return mp;

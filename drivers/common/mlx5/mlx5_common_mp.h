@@ -59,6 +59,10 @@ struct mlx5_mp_param {
 		/* MLX5_MP_REQ_QUEUE_STATE_MODIFY */
 		struct mlx5_mp_arg_queue_id queue_id;
 		/* MLX5_MP_REQ_QUEUE_RX/TX_START/STOP */
+#ifdef RTE_EXEC_ENV_DARWIN
+		uint64_t channel;
+		/* Answer to MLX5_MP_REQ_VERBS_CMD_FD: no descriptor, a name. */
+#endif
 	} args;
 };
 

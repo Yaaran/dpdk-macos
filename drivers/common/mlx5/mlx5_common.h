@@ -509,6 +509,7 @@ struct mlx5_common_dev_config {
 	unsigned int devx:1; /* Whether devx interface is available or not. */
 	unsigned int sys_mem_en:1; /* The default memory allocator. */
 	unsigned int probe_opt:1; /* Optimize probing . */
+	unsigned int share_port:1; /* macOS: rules ahead of the system's. */
 	unsigned int mr_mempool_reg_en:1;
 	/* Allow/prevent implicit mempool memory registration. */
 	unsigned int mr_ext_memseg_en:1;

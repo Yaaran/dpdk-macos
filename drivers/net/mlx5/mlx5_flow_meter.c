@@ -1749,6 +1749,11 @@ mlx5_flow_meter_create(struct rte_eth_dev *dev, uint32_t meter_id,
 		domain_bitmap = MLX5_MTR_ALL_DOMAIN_BIT;
 		if (!priv->sh->config.dv_esw_en)
 			domain_bitmap &= ~MLX5_MTR_DOMAIN_TRANSFER_BIT;
+#ifdef RTE_EXEC_ENV_DARWIN
+		/* Receive only: there is no transmit domain on macOS yet. */
+		if (priv->sh->tx_domain == NULL)
+			domain_bitmap &= ~MLX5_MTR_DOMAIN_EGRESS_BIT;
+#endif
 	} else {
 		if (!priv->sh->meter_aso_en)
 			return -rte_mtr_error_set(error, ENOTSUP,

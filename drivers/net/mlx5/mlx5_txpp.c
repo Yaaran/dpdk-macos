@@ -627,7 +627,7 @@ mlx5_atomic_read_cqe(rte_int128_t *from, rte_int128_t *ts)
 	/* if (*from == *ts) *from = *src else *ts = *from; */
 	mlx5_atomic128_compare_exchange(from, ts, &src);
 #else
-	uint64_t *cqe = (uint64_t *)from;
+	const __rte_atomic uint64_t *cqe = (const __rte_atomic uint64_t *)from;
 
 	/*
 	 * Power architecture does not support 16B compare-and-swap.
@@ -1099,9 +1099,15 @@ mlx5_txpp_read_clock(struct rte_eth_dev *dev, uint64_t *timestamp)
 		*timestamp = ts;
 		return 0;
 	}
+#ifdef RTE_EXEC_ENV_DARWIN
+	/* The driver reads the device's own timer: isolation changes nothing. */
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
+		return -ENOTSUP;
+#else
 	/* Not supported in isolated mode - kernel does not see the CQEs. */
 	if (priv->isolated || rte_eal_process_type() != RTE_PROC_PRIMARY)
 		return -ENOTSUP;
+#endif
 	ret = mlx5_read_clock(dev, timestamp);
 	return ret;
 }

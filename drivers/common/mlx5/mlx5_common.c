@@ -46,6 +46,13 @@ uint8_t mlx5_haswell_broadwell_cpu;
 #define MLX5_PROBE_OPT "probe_opt_en"
 
 /*
+ * macOS: share the port with the system as Linux does. Flow rules are met
+ * before the system's own and what none of them takes stays with the system.
+ * Without it the port's first rule takes the whole port from macOS.
+ */
+#define MLX5_SHARE_PORT "share_port"
+
+/*
  * Device parameter to force doorbell register mapping
  * to non-cached region eliminating the extra write memory barrier.
  * Deprecated, ignored (Name changed to sq_db_nc).
@@ -312,6 +319,10 @@ mlx5_common_args_check_handler(const char *key, const char *val, void *opaque)
 		config->pd_handle = tmp;
 	} else if (strcmp(key, MLX5_PROBE_OPT) == 0) {
 		config->probe_opt = !!tmp;
+#ifdef RTE_EXEC_ENV_DARWIN
+	} else if (strcmp(key, MLX5_SHARE_PORT) == 0) {
+		config->share_port = !!tmp;
+#endif
 	}
 	return 0;
 }
@@ -342,6 +353,9 @@ mlx5_common_config_get(struct mlx5_kvargs_ctrl *mkvlist,
 		MLX5_DEVICE_FD,
 		MLX5_PD_HANDLE,
 		MLX5_PROBE_OPT,
+#ifdef RTE_EXEC_ENV_DARWIN
+		MLX5_SHARE_PORT,
+#endif
 		NULL,
 	};
 	int ret = 0;
@@ -351,6 +365,7 @@ mlx5_common_config_get(struct mlx5_kvargs_ctrl *mkvlist,
 	config->mr_mempool_reg_en = 1;
 	config->sys_mem_en = 0;
 	config->probe_opt = 0;
+	config->share_port = 0;
 	config->dbnc = MLX5_ARG_UNSET;
 	config->device_fd = MLX5_ARG_UNSET;
 	config->pd_handle = MLX5_ARG_UNSET;

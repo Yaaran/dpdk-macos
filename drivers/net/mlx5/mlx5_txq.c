@@ -548,9 +548,20 @@ txq_uar_init_secondary(struct mlx5_txq_ctrl *txq_ctrl, int fd)
 	 * size. Ref to libmlx5 function: mlx5_init_context()
 	 */
 	uar_va = (uintptr_t)primary_ppriv->uar_table[txq->idx].db;
+#ifdef RTE_EXEC_ENV_DARWIN
+	/*
+	 * No descriptor to map: the driver maps the page by its handle,
+	 * once for all the queues that use it. A UAR is 4096 bytes whatever
+	 * the page size.
+	 */
+	RTE_SET_USED(fd);
+	offset = uar_va & (4096 - 1);
+	addr = mlx5_os_secondary_uar(priv, (uint32_t)txq_ctrl->uar_mmap_offset);
+#else
 	offset = uar_va & (page_size - 1); /* Offset in page. */
 	addr = rte_mem_map(NULL, page_size, RTE_PROT_WRITE, RTE_MAP_SHARED,
 			   fd, txq_ctrl->uar_mmap_offset);
+#endif
 	if (!addr) {
 		DRV_LOG(ERR, "Port %u mmap failed for BF reg of txq %u.",
 			txq->port_id, txq->idx);
@@ -585,8 +596,14 @@ txq_uar_uninit_secondary(struct mlx5_txq_ctrl *txq_ctrl)
 
 	if (txq_ctrl->is_hairpin)
 		return;
+#ifdef RTE_EXEC_ENV_DARWIN
+	/* One mapping for the port: it goes when the process detaches. */
+	RTE_SET_USED(addr);
+	ppriv->uar_table[txq_ctrl->txq.idx].db = NULL;
+#else
 	addr = ppriv->uar_table[txq_ctrl->txq.idx].db;
 	rte_mem_unmap(RTE_PTR_ALIGN_FLOOR(addr, page_size), page_size);
+#endif
 }
 
 /**
@@ -612,8 +629,13 @@ mlx5_tx_uar_uninit_secondary(struct rte_eth_dev *dev)
 	for (i = 0; i != ppriv->uar_table_sz; ++i) {
 		if (!ppriv->uar_table[i].db)
 			continue;
+#ifdef RTE_EXEC_ENV_DARWIN
+		RTE_SET_USED(addr);
+		ppriv->uar_table[i].db = NULL;
+#else
 		addr = ppriv->uar_table[i].db;
 		rte_mem_unmap(RTE_PTR_ALIGN_FLOOR(addr, page_size), page_size);
+#endif
 
 	}
 }

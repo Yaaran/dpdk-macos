@@ -5,7 +5,9 @@
 #include <errno.h>
 #include <eal_export.h>
 #include <rte_malloc.h>
+#ifndef __APPLE__
 #include <malloc.h>
+#endif
 #include <stdbool.h>
 #include <string.h>
 

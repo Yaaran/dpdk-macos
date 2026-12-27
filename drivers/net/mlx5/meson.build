@@ -2,9 +2,10 @@
 # Copyright 2018 6WIND S.A.
 # Copyright 2018 Mellanox Technologies, Ltd
 
-if not (is_linux or is_windows)
+is_darwin = (exec_env == 'darwin')
+if not (is_linux or is_windows or is_darwin)
     build = false
-    reason = 'only supported on Linux and Windows'
+    reason = 'only supported on Linux, Windows and macOS'
     subdir_done()
 endif
 
@@ -59,16 +60,16 @@ if is_linux
     )
 endif
 
-if is_windows or (mlx5_config.get('HAVE_INFINIBAND_VERBS_H', false) and
+if is_windows or is_darwin or (mlx5_config.get('HAVE_INFINIBAND_VERBS_H', false) and
         not mlx5_config.get('HAVE_IBV_FLOW_DV_SUPPORT', false))
     sources += files(
             'mlx5_flow_hw_stubs.c',
     )
 endif
 
-if is_linux and (dpdk_conf.has('RTE_ARCH_X86_64')
+if (is_linux and (dpdk_conf.has('RTE_ARCH_X86_64')
               or dpdk_conf.has('RTE_ARCH_ARM64')
-              or dpdk_conf.has('RTE_ARCH_PPC_64'))
+              or dpdk_conf.has('RTE_ARCH_PPC_64'))) or (is_darwin and dpdk_conf.has('RTE_ARCH_ARM64'))
     sources += files('mlx5_rxtx_vec.c')
 else
     sources += files('mlx5_rxtx_vec_null.c')

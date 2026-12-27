@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright 2019 Mellanox Technologies, Ltd
 
-if not (is_linux or is_windows)
+is_darwin = (exec_env == 'darwin')
+if not (is_linux or is_windows or is_darwin)
     build = false
-    reason = 'only supported on Linux and Windows'
+    reason = 'only supported on Linux, Windows and macOS'
     subdir_done()
 endif
 if is_windows and not is_ms_linker and not meson.is_cross_build()

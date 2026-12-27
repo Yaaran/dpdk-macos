@@ -430,8 +430,8 @@ decompress:
  * @return
  *   Number of packets successfully received (<= pkts_n).
  */
-uint16_t
-mlx5_rx_burst_vec(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
+static __rte_always_inline uint16_t
+mlx5_rx_burst_vec_now(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
 {
 	struct mlx5_rxq_data *rxq = dpdk_rxq;
 	uint16_t nb_rx = 0;
@@ -452,6 +452,20 @@ mlx5_rx_burst_vec(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
 		*rxq->cq_db = rte_cpu_to_be_32(rxq->cq_ci);
 	} while (tn != pkts_n);
 	return tn;
+}
+
+/* The same, unless the queue is being left alone: see mlx5_rx_poll_held(). */
+uint16_t
+mlx5_rx_burst_vec(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
+{
+	struct mlx5_rxq_data *rxq = dpdk_rxq;
+	uint16_t n;
+
+	if (mlx5_rx_poll_held(rxq))
+		return 0;
+	n = mlx5_rx_burst_vec_now(dpdk_rxq, pkts, pkts_n);
+	mlx5_rx_poll_note(rxq, n, pkts_n);
+	return n;
 }
 
 /**
@@ -591,8 +605,8 @@ decompress:
  * @return
  *   Number of packets successfully received (<= pkts_n).
  */
-uint16_t
-mlx5_rx_burst_mprq_vec(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
+static __rte_always_inline uint16_t
+mlx5_rx_burst_mprq_vec_now(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
 {
 	struct mlx5_rxq_data *rxq = dpdk_rxq;
 	uint16_t nb_rx = 0;
@@ -613,6 +627,20 @@ mlx5_rx_burst_mprq_vec(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
 		*rxq->cq_db = rte_cpu_to_be_32(rxq->cq_ci);
 	} while (tn != pkts_n);
 	return tn;
+}
+
+/* The same, unless the queue is being left alone: see mlx5_rx_poll_held(). */
+uint16_t
+mlx5_rx_burst_mprq_vec(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
+{
+	struct mlx5_rxq_data *rxq = dpdk_rxq;
+	uint16_t n;
+
+	if (mlx5_rx_poll_held(rxq))
+		return 0;
+	n = mlx5_rx_burst_mprq_vec_now(dpdk_rxq, pkts, pkts_n);
+	mlx5_rx_poll_note(rxq, n, pkts_n);
+	return n;
 }
 
 /**

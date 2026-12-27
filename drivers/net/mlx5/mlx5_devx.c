@@ -412,6 +412,26 @@ mlx5_rxq_create_devx_rq_resources(struct mlx5_rxq_priv *rxq)
 	if (rxq_data->shared) /* Create RMP based RQ. */
 		rxq->devx_rq.rmp = &rxq_ctrl->obj->devx_rmp;
 	/* Create RQ using DevX API. */
+#ifdef RTE_EXEC_ENV_DARWIN
+	/*
+	 * The queue counter is the driver's, made for this process. If the
+	 * device will not let a queue of the process's count on it, the queue
+	 * is made without, and the port has no missed-packet count.
+	 */
+	if (rq_attr.counter_set_id != 0) {
+		int ret = mlx5_devx_rq_create(cdev->ctx, &rxq->devx_rq, wqe_size,
+					      log_desc_n, &rq_attr,
+					      rxq_ctrl->socket);
+
+		if (ret == 0)
+			return 0;
+		DRV_LOG(WARNING, "port %u Rx queue %u cannot use the queue "
+			"counter: made without, imissed stays 0",
+			priv->dev_data->port_id, rxq->idx);
+		priv->counter_set_id = 0;
+		rq_attr.counter_set_id = 0;
+	}
+#endif
 	return mlx5_devx_rq_create(cdev->ctx, &rxq->devx_rq, wqe_size,
 				   log_desc_n, &rq_attr, rxq_ctrl->socket);
 }

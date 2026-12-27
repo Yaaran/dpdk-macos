@@ -1033,8 +1033,8 @@ rxq_cq_to_mbuf(struct mlx5_rxq_data *rxq, struct rte_mbuf *pkt,
  * @return
  *   Number of packets successfully received (<= pkts_n).
  */
-uint16_t
-mlx5_rx_burst(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
+static __rte_always_inline uint16_t
+mlx5_rx_burst_now(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
 {
 	struct mlx5_rxq_data *rxq = dpdk_rxq;
 	const uint32_t wqe_n = 1 << rxq->elts_n;
@@ -1212,6 +1212,20 @@ mlx5_rx_burst(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
 	return i;
 }
 
+/* The same, unless the queue is being left alone: see mlx5_rx_poll_held(). */
+uint16_t
+mlx5_rx_burst(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
+{
+	struct mlx5_rxq_data *rxq = dpdk_rxq;
+	uint16_t n;
+
+	if (mlx5_rx_poll_held(rxq))
+		return 0;
+	n = mlx5_rx_burst_now(dpdk_rxq, pkts, pkts_n);
+	mlx5_rx_poll_note(rxq, n, pkts_n);
+	return n;
+}
+
 /**
  * DPDK callback for RX with Out-of-Order completions support.
  *
@@ -1225,8 +1239,8 @@ mlx5_rx_burst(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
  * @return
  *   Number of packets successfully received (<= pkts_n).
  */
-uint16_t
-mlx5_rx_burst_out_of_order(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
+static __rte_always_inline uint16_t
+mlx5_rx_burst_out_of_order_now(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
 {
 	struct mlx5_rxq_data *rxq = dpdk_rxq;
 	const uint32_t wqe_n = 1 << rxq->elts_n;
@@ -1387,6 +1401,20 @@ mlx5_rx_burst_out_of_order(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts
 	return i;
 }
 
+/* The same, unless the queue is being left alone: see mlx5_rx_poll_held(). */
+uint16_t
+mlx5_rx_burst_out_of_order(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
+{
+	struct mlx5_rxq_data *rxq = dpdk_rxq;
+	uint16_t n;
+
+	if (mlx5_rx_poll_held(rxq))
+		return 0;
+	n = mlx5_rx_burst_out_of_order_now(dpdk_rxq, pkts, pkts_n);
+	mlx5_rx_poll_note(rxq, n, pkts_n);
+	return n;
+}
+
 /**
  * Update LRO packet TCP header.
  * The HW LRO feature doesn't update the TCP header after coalescing the
@@ -1509,8 +1537,8 @@ mlx5_mprq_buf_free(struct mlx5_mprq_buf *buf)
  * @return
  *   Number of packets successfully received (<= pkts_n).
  */
-uint16_t
-mlx5_rx_burst_mprq(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
+static __rte_always_inline uint16_t
+mlx5_rx_burst_mprq_now(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
 {
 	struct mlx5_rxq_data *rxq = dpdk_rxq;
 	const uint32_t strd_n = RTE_BIT32(rxq->log_strd_num);
@@ -1641,6 +1669,20 @@ mlx5_rx_burst_mprq(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
 	rxq->stats.ipackets += i;
 #endif
 	return i;
+}
+
+/* The same, unless the queue is being left alone: see mlx5_rx_poll_held(). */
+uint16_t
+mlx5_rx_burst_mprq(void *dpdk_rxq, struct rte_mbuf **pkts, uint16_t pkts_n)
+{
+	struct mlx5_rxq_data *rxq = dpdk_rxq;
+	uint16_t n;
+
+	if (mlx5_rx_poll_held(rxq))
+		return 0;
+	n = mlx5_rx_burst_mprq_now(dpdk_rxq, pkts, pkts_n);
+	mlx5_rx_poll_note(rxq, n, pkts_n);
+	return n;
 }
 
 int

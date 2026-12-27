@@ -5661,7 +5661,7 @@ flow_create_split_inner(struct rte_eth_dev *dev,
 	}
 	if (sub_flow)
 		*sub_flow = dev_flow;
-#ifdef HAVE_IBV_FLOW_DV_SUPPORT
+#if defined(HAVE_IBV_FLOW_DV_SUPPORT) || defined(RTE_EXEC_ENV_DARWIN)
 	dev_flow->dv.table_id = flow_split_info->table_id;
 #endif
 	return flow_drv_translate(dev, dev_flow, attr, items, actions, error);
@@ -7135,7 +7135,7 @@ flow_create_split_sample(struct rte_eth_dev *dev,
 	struct rte_flow_item *sfx_items = NULL;
 	struct mlx5_flow *dev_flow = NULL;
 	struct rte_flow_attr sfx_attr = *attr;
-#ifdef HAVE_IBV_FLOW_DV_SUPPORT
+#if defined(HAVE_IBV_FLOW_DV_SUPPORT) || defined(RTE_EXEC_ENV_DARWIN)
 	struct mlx5_flow_dv_sample_resource *sample_res;
 	struct mlx5_flow_tbl_data_entry *sfx_tbl_data;
 	struct mlx5_flow_tbl_resource *sfx_tbl;
@@ -7239,7 +7239,7 @@ flow_create_split_sample(struct rte_eth_dev *dev,
 			goto exit;
 		}
 		dev_flow->handle->split_flow_id = tag_id;
-#ifdef HAVE_IBV_FLOW_DV_SUPPORT
+#if defined(HAVE_IBV_FLOW_DV_SUPPORT) || defined(RTE_EXEC_ENV_DARWIN)
 		if (!modify_after_mirror) {
 			/* Set the sfx group attr. */
 			sample_res = (struct mlx5_flow_dv_sample_resource *)
@@ -8453,6 +8453,17 @@ int
 mlx5_ctrl_flow_source_queue(struct rte_eth_dev *dev,
 			    uint32_t sq_num)
 {
+#ifdef RTE_EXEC_ENV_DARWIN
+	/*
+	 * The steering engine has no match on a send queue in a transmit
+	 * domain. The driver's own first transmit table has: the hairpin
+	 * send queues are sent into the hairpin transmit table by it when
+	 * that table is made (mlx5_os_dr_tx_enter), so no rule is needed.
+	 */
+	RTE_SET_USED(dev);
+	RTE_SET_USED(sq_num);
+	return 0;
+#else
 	const struct rte_flow_attr attr = {
 		.egress = 1,
 		.priority = 0,
@@ -8496,6 +8507,7 @@ mlx5_ctrl_flow_source_queue(struct rte_eth_dev *dev,
 		return -rte_errno;
 	}
 	return 0;
+#endif
 }
 
 /**

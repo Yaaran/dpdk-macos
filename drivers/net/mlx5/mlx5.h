@@ -36,7 +36,8 @@
 #include "mlx5_autoconf.h"
 #include "rte_pmd_mlx5.h"
 #if defined(HAVE_IBV_FLOW_DV_SUPPORT) || !defined(HAVE_INFINIBAND_VERBS_H)
-#ifndef RTE_EXEC_ENV_WINDOWS
+/* hardware steering is built for Linux only */
+#if !defined(RTE_EXEC_ENV_WINDOWS) && !defined(RTE_EXEC_ENV_DARWIN)
 #define HAVE_MLX5_HWS_SUPPORT 1
 #endif
 #include "hws/mlx5dr.h"
@@ -273,6 +274,8 @@ struct mlx5_shared_data {
 	/* Global spinlock for primary and secondary processes. */
 	int init_done; /* Whether primary has done initialization. */
 	unsigned int secondary_cnt; /* Number of secondary processes init'd. */
+#ifdef RTE_EXEC_ENV_DARWIN
+#endif
 };
 
 /* Per-process data structure, not visible to other processes. */
@@ -330,6 +333,9 @@ struct mlx5_xstats_ctrl {
 	uint16_t dev_table_idx_2nd[MLX5_MAX_XSTATS];
 	/* Index in the output table, for the 2nd port in bond. */
 	uint16_t xstats_o_idx_2nd[MLX5_MAX_XSTATS];
+#ifdef RTE_EXEC_ENV_DARWIN
+	bool base_pending; /* No complete port counter sample since start. */
+#endif
 };
 
 /* xstats array size. */
@@ -364,6 +370,7 @@ struct mlx5_port_config {
 	unsigned int enh_cqe_comp:1; /* Enhanced CQE compression is enabled. */
 	unsigned int cqe_comp_fmt:3; /* CQE compression format. */
 	unsigned int rx_vec_en:1; /* Rx vector is enabled. */
+	uint32_t rx_poll_gap; /* macOS: wait after an empty Rx poll, ns. */
 	unsigned int std_delay_drop:1; /* Enable standard Rxq delay drop. */
 	unsigned int hp_delay_drop:1; /* Enable hairpin Rxq delay drop. */
 	struct {
@@ -1533,7 +1540,7 @@ struct mlx5_dev_registers {
 	enum modify_reg nat64_regs[MLX5_FLOW_NAT64_REGS_MAX];
 };
 
-#if defined(HAVE_MLX5DV_DR) && \
+#if (defined(HAVE_MLX5DV_DR) || defined(HAVE_REALMLX5_DR)) && \
 	(defined(HAVE_MLX5_DR_CREATE_ACTION_FLOW_METER) || \
 	 defined(HAVE_MLX5_DR_CREATE_ACTION_ASO))
 #define HAVE_MLX5_DR_CREATE_ACTION_ASO_EXT
@@ -2585,6 +2592,16 @@ int mlx5_validate_action_ct(struct rte_eth_dev *dev,
 int mlx5_flow_get_q_aged_flows(struct rte_eth_dev *dev, uint32_t queue_id,
 			       void **contexts, uint32_t nb_contexts,
 			       struct rte_flow_error *error);
+
+#ifdef RTE_EXEC_ENV_DARWIN
+/* darwin/mlx5_os.c: what a process reaches the device through. */
+void *mlx5_os_local_ctx(const struct mlx5_priv *priv);
+rte_mbuf_extbuf_free_callback_t mlx5_os_mprq_free_cb(void);
+int mlx5_os_secondary_attach(struct rte_eth_dev *dev);
+void mlx5_os_secondary_detach(struct rte_eth_dev *dev);
+void *mlx5_os_secondary_uar(const struct mlx5_priv *priv, uint32_t handle);
+int mlx5_mp_os_req_channel(struct mlx5_mp_id *mp_id, uint64_t *name);
+#endif
 
 /* mlx5_mp_os.c */
 

@@ -1130,6 +1130,45 @@ rte_pktmbuf_ext_shinfo_init_helper(void *buf_addr, uint16_t *buf_len,
 	return shinfo;
 }
 
+#ifdef RTE_EXEC_ENV_DARWIN
+/** Callbacks that can be registered by name, and one never used. */
+#define RTE_MBUF_EXT_CB_MAX 32
+
+/**
+ * @warning
+ * @b EXPERIMENTAL: this API may change without prior notice.
+ *
+ * Register a free callback of external buffers under a name (macOS only).
+ *
+ * The shared information of an external buffer may live in memory that
+ * several processes share, and the process that frees the last reference
+ * calls the callback kept there. macOS loads each process at an address of
+ * its own, so the address of a function in one is not that function in
+ * another. The value returned here stands for the callback in every process
+ * that registered the same name: use it as ``free_cb`` in place of the
+ * function. A process that frees such a buffer without having registered
+ * the name logs an error and leaks the buffer.
+ *
+ * @param name
+ *   Name of the callback, at most 31 characters.
+ * @param cb
+ *   The function in this process.
+ * @return
+ *   The value to use as the free callback; NULL with rte_errno set when the
+ *   name is too long or no room is left.
+ */
+__rte_experimental
+rte_mbuf_extbuf_free_callback_t
+rte_mbuf_ext_cb_register(const char *name, rte_mbuf_extbuf_free_callback_t cb);
+
+/**
+ * @internal The function in this process that a registered value stands for.
+ */
+__rte_experimental
+rte_mbuf_extbuf_free_callback_t
+rte_mbuf_ext_cb_get(uintptr_t value);
+#endif
+
 /**
  * Attach an external buffer to a mbuf.
  *
@@ -1315,8 +1354,17 @@ __rte_pktmbuf_free_extbuf(struct rte_mbuf *m)
 	RTE_ASSERT(RTE_MBUF_HAS_EXTBUF(m));
 	RTE_ASSERT(m->shinfo != NULL);
 
-	if (rte_mbuf_ext_refcnt_update(m->shinfo, -1) == 0)
+	if (rte_mbuf_ext_refcnt_update(m->shinfo, -1) == 0) {
+#ifdef RTE_EXEC_ENV_DARWIN
+		rte_mbuf_extbuf_free_callback_t cb = m->shinfo->free_cb;
+
+		if ((uintptr_t)cb < RTE_MBUF_EXT_CB_MAX)
+			cb = rte_mbuf_ext_cb_get((uintptr_t)cb);
+		cb(m->buf_addr, m->shinfo->fcb_opaque);
+#else
 		m->shinfo->free_cb(m->buf_addr, m->shinfo->fcb_opaque);
+#endif
+	}
 }
 
 /**
